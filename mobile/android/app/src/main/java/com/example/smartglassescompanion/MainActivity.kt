@@ -2,10 +2,14 @@ package com.example.smartglassescompanion
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.media.AudioDeviceInfo
+import android.media.AudioRouting
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -31,7 +35,24 @@ class MainActivity : ComponentActivity() {
     private var recorder: MediaRecorder? = null
     private var player: MediaPlayer? = null
 
-    private fun playRecording(outputFile: File, onDone: (String) -> Unit) {
+    private fun formatDevice(device: AudioDeviceInfo?): String {
+        if (device == null) return "장치 미확인"
+        val typeName = when (device.type) {
+            AudioDeviceInfo.TYPE_BUILTIN_MIC -> "내장 마이크"
+            AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "내장 스피커"
+            AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "블루투스 통화(SCO)"
+            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> "블루투스 미디어(A2DP)"
+            AudioDeviceInfo.TYPE_BLE_HEADSET -> "BLE 헤드셋"
+            else -> "TYPE_${device.type}"
+        }
+        return "${device.productName} ($typeName)"
+    }
+
+    private fun playRecording(
+        outputFile: File,
+        onRoute: (String) -> Unit,
+        onDone: (String) -> Unit
+    ) {
         if (!outputFile.exists() || outputFile.length() == 0L) {
             onDone("재생할 녹음 파일이 없어요")
             return
@@ -41,6 +62,12 @@ class MainActivity : ComponentActivity() {
         player = mediaPlayer
         try {
             mediaPlayer.setDataSource(outputFile.absolutePath)
+            mediaPlayer.addOnRoutingChangedListener(
+                AudioRouting.OnRoutingChangedListener { router ->
+                    onRoute("재생 장치: ${formatDevice(router.routedDevice)}")
+                },
+                Handler(Looper.getMainLooper())
+            )
             mediaPlayer.setOnCompletionListener {
                 it.release()
                 if (player === it) player = null
@@ -48,6 +75,12 @@ class MainActivity : ComponentActivity() {
             }
             mediaPlayer.prepare()
             mediaPlayer.start()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val device = mediaPlayer.routedDevice
+                if (device != null) {
+                    onRoute("재생 장치: ${formatDevice(device)}")
+                }
+            }
         } catch (e: Exception) {
             mediaPlayer.release()
             if (player === mediaPlayer) player = null
@@ -61,7 +94,7 @@ class MainActivity : ComponentActivity() {
         player = null
     }
 
-    private suspend fun recordTenSeconds(outputFile: File): Long {
+    private suspend fun recordTenSeconds(outputFile: File, onRoute: (String) -> Unit): Long {
         val mediaRecorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             MediaRecorder(this)
         } else {
@@ -78,6 +111,9 @@ class MainActivity : ComponentActivity() {
                 prepare()
                 start()
             }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                onRoute("녹음 장치: ${formatDevice(mediaRecorder.routedDevice)}")
+            }
             delay(10_000)
             mediaRecorder.stop()
             outputFile.length()
@@ -92,6 +128,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val microphone = Manifest.permission.RECORD_AUDIO
             var status by rememberSaveable { mutableStateOf("말벗 대기 중") }
+            var routeInfo by rememberSaveable { mutableStateOf("장치 정보 없음") }
             var isRecording by rememberSaveable { mutableStateOf(false) }
             var isPlaying by rememberSaveable { mutableStateOf(false) }
             val scope = rememberCoroutineScope()
@@ -108,6 +145,7 @@ class MainActivity : ComponentActivity() {
                 verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically)
             ) {
                 Text(status)
+                Text(routeInfo)
                 Button(
                     enabled = !isRecording && !isPlaying,
                     onClick = {
@@ -116,7 +154,7 @@ class MainActivity : ComponentActivity() {
                                 isRecording = true
                                 status = "10초 녹음 중..."
                                 status = try {
-                                    val sizeBytes = recordTenSeconds(outputFile)
+                                    val sizeBytes = recordTenSeconds(outputFile) { routeInfo = it }
                                     "녹음 완료 (${sizeBytes} bytes)"
                                 } catch (e: Exception) {
                                     "녹음 실패: ${e.message}"
@@ -136,10 +174,14 @@ class MainActivity : ComponentActivity() {
                     onClick = {
                         isPlaying = true
                         status = "재생 중..."
-                        playRecording(outputFile) { result ->
-                            isPlaying = false
-                            status = result
-                        }
+                        playRecording(
+                            outputFile = outputFile,
+                            onRoute = { routeInfo = it },
+                            onDone = { result ->
+                                isPlaying = false
+                                status = result
+                            }
+                        )
                     }
                 ) {
                     Text(if (isPlaying) "재생 중..." else "녹음 재생")
