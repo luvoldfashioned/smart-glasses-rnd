@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.content.pm.PackageManager
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioRouting
 import android.media.MediaPlayer
@@ -103,6 +104,27 @@ class MainActivity : ComponentActivity() {
         streamJob = null
         player?.release()
         player = null
+        disableBluetoothMic()
+    }
+
+    private suspend fun enableBluetoothMic(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
+        val audioManager = getSystemService(AudioManager::class.java)
+        val btMic = audioManager.availableCommunicationDevices.firstOrNull {
+            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+        } ?: return false
+        audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+        val selected = audioManager.setCommunicationDevice(btMic)
+        if (selected) delay(500)
+        return selected
+    }
+
+    private fun disableBluetoothMic() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        val audioManager = getSystemService(AudioManager::class.java)
+        audioManager.clearCommunicationDevice()
+        audioManager.mode = AudioManager.MODE_NORMAL
     }
 
     @SuppressLint("MissingPermission")
@@ -110,6 +132,7 @@ class MainActivity : ComponentActivity() {
         onRoute: (String) -> Unit,
         onProgress: (Long) -> Unit
     ) = withContext(Dispatchers.IO) {
+        enableBluetoothMic()
         val sampleRate = 16_000
         val chunkBytes = 1280
         val minBuffer = AudioRecord.getMinBufferSize(
@@ -128,6 +151,12 @@ class MainActivity : ComponentActivity() {
         val buffer = ByteArray(chunkBytes)
         var totalBytes = 0L
         try {
+            audioRecord.addOnRoutingChangedListener(
+                AudioRouting.OnRoutingChangedListener { router ->
+                    onRoute("실시간 수음 장치: ${formatDevice(router.routedDevice)}")
+                },
+                Handler(Looper.getMainLooper())
+            )
             audioRecord.startRecording()
             runOnUiThread { onRoute("실시간 수음 장치: ${formatDevice(audioRecord.routedDevice)}") }
             while (currentCoroutineContext().isActive) {
@@ -140,10 +169,12 @@ class MainActivity : ComponentActivity() {
         } finally {
             runCatching { audioRecord.stop() }
             audioRecord.release()
+            disableBluetoothMic()
         }
     }
 
     private suspend fun recordTenSeconds(outputFile: File, onRoute: (String) -> Unit): Long {
+        enableBluetoothMic()
         val mediaRecorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             MediaRecorder(this)
         } else {
@@ -152,8 +183,14 @@ class MainActivity : ComponentActivity() {
         }
         recorder = mediaRecorder
         return try {
+            mediaRecorder.addOnRoutingChangedListener(
+                AudioRouting.OnRoutingChangedListener { router ->
+                    onRoute("녹음 장치: ${formatDevice(router.routedDevice)}")
+                },
+                Handler(Looper.getMainLooper())
+            )
             mediaRecorder.apply {
-                setAudioSource(MediaRecorder.AudioSource.MIC)
+                setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
                 setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
                 setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
                 setOutputFile(outputFile.absolutePath)
@@ -161,7 +198,10 @@ class MainActivity : ComponentActivity() {
                 start()
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                onRoute("녹음 장치: ${formatDevice(mediaRecorder.routedDevice)}")
+                val device = mediaRecorder.routedDevice
+                if (device != null) {
+                    onRoute("녹음 장치: ${formatDevice(device)}")
+                }
             }
             delay(10_000)
             mediaRecorder.stop()
@@ -169,6 +209,7 @@ class MainActivity : ComponentActivity() {
         } finally {
             mediaRecorder.release()
             if (recorder === mediaRecorder) recorder = null
+            disableBluetoothMic()
         }
     }
 
