@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -300,7 +301,22 @@ class MainActivity : ComponentActivity() {
             var isCheckingLive by remember { mutableStateOf(false) }
             var liveStatus by remember { mutableStateOf("") }
             var finishQuestion by remember { mutableStateOf<CompletableDeferred<Unit>?>(null) }
+            var isListeningTouch by remember { mutableStateOf(false) }
+            var touchCount by remember { mutableStateOf(0) }
+            var touchStatus by remember { mutableStateOf("") }
             val scope = rememberCoroutineScope()
+
+            DisposableEffect(isListeningTouch) {
+                if (!isListeningTouch) return@DisposableEffect onDispose {}
+                val observer = GlassesTouchObserver(this@MainActivity) { label ->
+                    runOnUiThread {
+                        touchCount += 1
+                        touchStatus = "$label (#$touchCount)"
+                    }
+                }
+                observer.start()
+                onDispose { observer.release() }
+            }
             val outputFile = File(cacheDir, "test_record.m4a")
             val requestMicrophone = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestPermission()
@@ -435,6 +451,13 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     if (liveStatus.isNotEmpty()) Text(liveStatus)
+                    Button(onClick = {
+                        isListeningTouch = !isListeningTouch
+                        touchStatus = if (isListeningTouch) "안경 오른쪽 다리를 2회 탭 해보세요" else "안경 터치 감지 종료"
+                    }) {
+                        Text(if (isListeningTouch) "안경 터치 감지 끄기" else "안경 터치 감지 켜기")
+                    }
+                    if (touchStatus.isNotEmpty()) Text(touchStatus)
                 }
             }
         }
