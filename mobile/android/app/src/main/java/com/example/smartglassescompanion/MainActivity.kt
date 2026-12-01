@@ -14,6 +14,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -33,6 +34,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import java.io.File
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -40,11 +43,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 class MainActivity : ComponentActivity() {
     private var recorder: MediaRecorder? = null
     private var player: MediaPlayer? = null
     private var streamJob: Job? = null
+    private var liveJob: Job? = null
 
     private fun formatDevice(device: AudioDeviceInfo?): String {
         if (device == null) return "장치 미확인"
@@ -101,6 +106,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        liveJob?.cancel()
         streamJob?.cancel()
         streamJob = null
         player?.release()
@@ -108,12 +114,13 @@ class MainActivity : ComponentActivity() {
         disableBluetoothMic()
     }
 
-    private suspend fun enableBluetoothMic(): Boolean {
+    private suspend fun enableBluetoothMic(w610Only: Boolean = false): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
         val audioManager = getSystemService(AudioManager::class.java)
         val btMic = audioManager.availableCommunicationDevices.firstOrNull {
-            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+            if (w610Only) it.isW610Audio() else {
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+            }
         } ?: return false
         audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
         val selected = audioManager.setCommunicationDevice(btMic)
@@ -131,9 +138,11 @@ class MainActivity : ComponentActivity() {
     @SuppressLint("MissingPermission")
     private suspend fun streamPcm(
         onRoute: (String) -> Unit,
-        onProgress: (Long) -> Unit
+        onProgress: (Long) -> Unit,
+        manageBluetooth: Boolean = true,
+        onChunk: ((AudioRecord, ByteArray, Int) -> Boolean)? = null,
     ) = withContext(Dispatchers.IO) {
-        enableBluetoothMic()
+        if (manageBluetooth) enableBluetoothMic()
         val sampleRate = 16_000
         val chunkBytes = 1280
         val minBuffer = AudioRecord.getMinBufferSize(
@@ -148,10 +157,10 @@ class MainActivity : ComponentActivity() {
             AudioFormat.ENCODING_PCM_16BIT,
             maxOf(minBuffer, chunkBytes * 4)
         )
-        check(audioRecord.state == AudioRecord.STATE_INITIALIZED) { "AudioRecord 초기화 실패" }
         val buffer = ByteArray(chunkBytes)
         var totalBytes = 0L
         try {
+            check(audioRecord.state == AudioRecord.STATE_INITIALIZED) { "AudioRecord 초기화 실패" }
             audioRecord.addOnRoutingChangedListener(
                 AudioRouting.OnRoutingChangedListener { router ->
                     onRoute("실시간 수음 장치: ${formatDevice(router.routedDevice)}")
@@ -162,6 +171,10 @@ class MainActivity : ComponentActivity() {
             runOnUiThread { onRoute("실시간 수음 장치: ${formatDevice(audioRecord.routedDevice)}") }
             while (currentCoroutineContext().isActive) {
                 val readCount = audioRecord.read(buffer, 0, buffer.size)
+                if (onChunk != null) {
+                    check(readCount >= 0) { "W610에서 음성을 읽지 못했습니다" }
+                    if (readCount > 0 && !onChunk(audioRecord, buffer, readCount)) break
+                }
                 if (readCount > 0) {
                     totalBytes += readCount
                     runOnUiThread { onProgress(totalBytes) }
@@ -170,6 +183,50 @@ class MainActivity : ComponentActivity() {
         } finally {
             runCatching { audioRecord.stop() }
             audioRecord.release()
+            if (manageBluetooth) disableBluetoothMic()
+        }
+    }
+
+    private suspend fun runVoiceTurn(
+        finishQuestion: CompletableDeferred<Unit>,
+        onStatus: (String) -> Unit,
+        onRoute: (String) -> Unit,
+    ): String = withLiveConnection(manualTurn = true) { socket, messages ->
+        try {
+            check(enableBluetoothMic(w610Only = true)) { "W610을 연결한 뒤 다시 시도하세요" }
+            val outputDevice = getSystemService(AudioManager::class.java).communicationDevice
+            check(outputDevice != null && outputDevice.isW610Audio()) { "W610 통화 장치를 확인하지 못했습니다" }
+            val routeDeadline = SystemClock.elapsedRealtime() + 1_000
+            var sentAudio = false
+            withTimeoutOrNull(15_000) {
+                streamPcm(onRoute = {}, onProgress = {}, manageBluetooth = false) { recorder, buffer, size ->
+                    if (finishQuestion.isCompleted) return@streamPcm false
+                    val input = recorder.routedDevice
+                    if (!input.isW610Audio()) {
+                        check(!sentAudio && SystemClock.elapsedRealtime() < routeDeadline) { "녹음 장치가 W610으로 확인되지 않았습니다" }
+                        return@streamPcm true
+                    }
+                    if (!sentAudio) {
+                        check(socket.send("""{"realtimeInput":{"activityStart":{}}}""")) { "질문 시작을 보내지 못했습니다" }
+                        runOnUiThread {
+                            onRoute("녹음 장치: ${formatDevice(input)}")
+                            onStatus("말씀하세요")
+                        }
+                    }
+                    check(socket.sendQuestionAudio(buffer, size)) { "질문 음성을 보내지 못했습니다" }
+                    sentAudio = true
+                    true
+                }
+            }
+            check(sentAudio && socket.send("""{"realtimeInput":{"activityEnd":{}}}""")) { "질문 음성을 보내지 못했습니다" }
+            runOnUiThread { onStatus("답변 기다리는 중...") }
+            val reply = receiveLiveReply(messages)
+            runOnUiThread { onStatus("답변 재생 중...") }
+            playLiveReply(reply, outputDevice) { route ->
+                runOnUiThread { onRoute("녹음·재생 장치: ${formatDevice(route)}") }
+            }
+            "한 턴 완료 · 마이크 해제"
+        } finally {
             disableBluetoothMic()
         }
     }
@@ -225,6 +282,7 @@ class MainActivity : ComponentActivity() {
             var isStreaming by rememberSaveable { mutableStateOf(false) }
             var isCheckingLive by remember { mutableStateOf(false) }
             var liveStatus by remember { mutableStateOf("") }
+            var finishQuestion by remember { mutableStateOf<CompletableDeferred<Unit>?>(null) }
             val scope = rememberCoroutineScope()
             val outputFile = File(cacheDir, "test_record.m4a")
             val requestMicrophone = rememberLauncherForActivityResult(
@@ -241,7 +299,7 @@ class MainActivity : ComponentActivity() {
                 Text(status)
                 Text(routeInfo)
                 Button(
-                    enabled = !isRecording && !isPlaying && !isStreaming,
+                    enabled = !isRecording && !isPlaying && !isStreaming && finishQuestion == null,
                     onClick = {
                         if (checkSelfPermission(microphone) == PackageManager.PERMISSION_GRANTED) {
                             scope.launch {
@@ -264,7 +322,7 @@ class MainActivity : ComponentActivity() {
                     Text(if (isRecording) "녹음 중..." else "10초 녹음 시작")
                 }
                 Button(
-                    enabled = !isRecording && !isPlaying && !isStreaming,
+                    enabled = !isRecording && !isPlaying && !isStreaming && finishQuestion == null,
                     onClick = {
                         isPlaying = true
                         status = "재생 중..."
@@ -281,7 +339,7 @@ class MainActivity : ComponentActivity() {
                     Text(if (isPlaying) "재생 중..." else "녹음 재생")
                 }
                 Button(
-                    enabled = !isRecording && !isPlaying,
+                    enabled = !isRecording && !isPlaying && finishQuestion == null,
                     onClick = {
                         if (isStreaming) {
                             streamJob?.cancel()
@@ -311,7 +369,7 @@ class MainActivity : ComponentActivity() {
                     Text(if (isStreaming) "실시간 수음 종료" else "실시간 수음 시작")
                 }
                 if (BuildConfig.DEBUG) {
-                    Button(enabled = !isCheckingLive, onClick = {
+                    Button(enabled = !isCheckingLive && finishQuestion == null, onClick = {
                         isCheckingLive = true
                         liveStatus = "Gemini Live 연결 확인 중..."
                         scope.launch {
@@ -323,6 +381,41 @@ class MainActivity : ComponentActivity() {
                         }
                     }) {
                         Text("연결 테스트")
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        Button(
+                            enabled = !isCheckingLive && !isRecording && !isPlaying && !isStreaming &&
+                                (finishQuestion == null || liveStatus == "말씀하세요"),
+                            onClick = {
+                                val active = finishQuestion
+                                if (active != null) {
+                                    active.complete(Unit)
+                                    liveStatus = "질문 보내는 중..."
+                                } else if (checkSelfPermission(microphone) != PackageManager.PERMISSION_GRANTED) {
+                                    requestMicrophone.launch(microphone)
+                                } else {
+                                    val finished = CompletableDeferred<Unit>()
+                                    finishQuestion = finished
+                                    liveStatus = "Gemini Live 연결 중..."
+                                    liveJob = scope.launch {
+                                        try {
+                                            liveStatus = runVoiceTurn(finished, { liveStatus = it }, { routeInfo = it })
+                                        } catch (e: CancellationException) {
+                                            liveStatus = "질문 테스트 종료"
+                                            throw e
+                                        } catch (e: IllegalStateException) {
+                                            liveStatus = e.message ?: "질문 테스트 실패"
+                                        } catch (_: Exception) {
+                                            liveStatus = "질문 테스트 실패"
+                                        } finally {
+                                            finishQuestion = null
+                                        }
+                                    }
+                                }
+                            },
+                        ) {
+                            Text(if (finishQuestion == null) "질문 시작" else "질문 보내기")
+                        }
                     }
                     if (liveStatus.isNotEmpty()) Text(liveStatus)
                 }
