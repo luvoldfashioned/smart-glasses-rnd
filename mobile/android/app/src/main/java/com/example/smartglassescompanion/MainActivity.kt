@@ -191,35 +191,52 @@ class MainActivity : ComponentActivity() {
         finishQuestion: CompletableDeferred<Unit>,
         onStatus: (String) -> Unit,
         onRoute: (String) -> Unit,
-    ): String = withLiveConnection(manualTurn = true) { socket, messages ->
+    ): String = withLiveConnection { socket, messages ->
         try {
             check(enableBluetoothMic(w610Only = true)) { "W610을 연결한 뒤 다시 시도하세요" }
-            val outputDevice = getSystemService(AudioManager::class.java).communicationDevice
-            check(outputDevice != null && outputDevice.isW610Audio()) { "W610 통화 장치를 확인하지 못했습니다" }
+            val audioManager = getSystemService(AudioManager::class.java)
+            // 장치 지정이 성공해도 Android가 통화 경로를 확정하기까지 시간이 걸릴 수 있다.
+            val outputDevice = withTimeoutOrNull(3_000) {
+                var device = audioManager.communicationDevice
+                while (!device.isW610Audio()) {
+                    delay(50)
+                    device = audioManager.communicationDevice
+                }
+                device
+            } ?: error("W610 통화 경로 전환 시간이 초과됐습니다. 안경 연결을 확인해 주세요.")
             val routeDeadline = SystemClock.elapsedRealtime() + 1_000
             var sentAudio = false
+            var sentBytes = 0
+            var peak = 0
+            // 녹음을 끝낸 뒤에도 답변 재생이 끝날 때까지 안경 통화 경로를 유지한다.
             withTimeoutOrNull(15_000) {
                 streamPcm(onRoute = {}, onProgress = {}, manageBluetooth = false) { recorder, buffer, size ->
                     if (finishQuestion.isCompleted) return@streamPcm false
                     val input = recorder.routedDevice
                     if (!input.isW610Audio()) {
+                        // 경로 전환 중에는 폰 마이크에서 읽힌 버퍼를 버린다.
                         check(!sentAudio && SystemClock.elapsedRealtime() < routeDeadline) { "녹음 장치가 W610으로 확인되지 않았습니다" }
                         return@streamPcm true
                     }
                     if (!sentAudio) {
-                        check(socket.send("""{"realtimeInput":{"activityStart":{}}}""")) { "질문 시작을 보내지 못했습니다" }
                         runOnUiThread {
                             onRoute("녹음 장치: ${formatDevice(input)}")
                             onStatus("말씀하세요")
                         }
                     }
                     check(socket.sendQuestionAudio(buffer, size)) { "질문 음성을 보내지 못했습니다" }
+                    sentBytes += size
+                    peak = maxOf(peak, pcmPeak(buffer, size))
                     sentAudio = true
                     true
                 }
             }
-            check(sentAudio && socket.send("""{"realtimeInput":{"activityEnd":{}}}""")) { "질문 음성을 보내지 못했습니다" }
-            runOnUiThread { onStatus("답변 기다리는 중...") }
+            check(sentAudio) { "질문 음성을 보내지 못했습니다" }
+            socket.finishQuestionAudio()
+            runOnUiThread {
+                onStatus("답변 기다리는 중...")
+                onRoute("W610 입력 ${sentBytes / 32}ms · 최대 신호 $peak/32768")
+            }
             val reply = receiveLiveReply(messages)
             runOnUiThread { onStatus("답변 재생 중...") }
             playLiveReply(reply, outputDevice) { route ->

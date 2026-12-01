@@ -23,6 +23,25 @@ internal fun WebSocket.sendQuestionAudio(buffer: ByteArray, size: Int): Boolean 
     return send(JSONObject().put("realtimeInput", JSONObject().put("audio", audio)).toString())
 }
 
+internal fun pcmPeak(buffer: ByteArray, size: Int): Int {
+    var peak = 0
+    for (index in 0 until size - 1 step 2) {
+        val sample = (buffer[index + 1].toInt() shl 8) or (buffer[index].toInt() and 0xff)
+        peak = maxOf(peak, kotlin.math.abs(sample))
+    }
+    return peak
+}
+
+internal suspend fun WebSocket.finishQuestionAudio() {
+    // 마이크를 닫은 뒤 합성 무음으로 발화 감지가 문장 끝을 처리할 시간을 준다.
+    val silence = ByteArray(6_400)
+    repeat(5) {
+        check(sendQuestionAudio(silence, silence.size)) { "질문 끝을 보내지 못했습니다" }
+        delay(200)
+    }
+    check(send("""{"realtimeInput":{"audioStreamEnd":true}}""")) { "질문 끝을 보내지 못했습니다" }
+}
+
 internal suspend fun receiveLiveReply(messages: ReceiveChannel<JSONObject>): ByteArray =
     withTimeoutOrNull(20_000) {
         val reply = ByteArrayOutputStream()
@@ -47,6 +66,7 @@ internal suspend fun receiveLiveReply(messages: ReceiveChannel<JSONObject>): Byt
     } ?: error("Gemini 음성 답변 대기 시간이 초과됐습니다")
 
 internal suspend fun playLiveReply(reply: ByteArray, device: AudioDeviceInfo, onRoute: (AudioDeviceInfo) -> Unit) {
+    // 재생 경로를 확인하는 동안 답변의 첫 음절이 지나가지 않도록 앞에 무음을 둔다.
     val silence = ByteArray(24_000 * 2 / 4)
     val track = AudioTrack.Builder()
         .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)

@@ -25,7 +25,6 @@ internal suspend fun checkLiveConnection(): String =
     withLiveConnection { _, _ -> "Gemini Live 연결 성공" }
 
 internal suspend fun withLiveConnection(
-    manualTurn: Boolean = false,
     useSession: suspend (WebSocket, ReceiveChannel<JSONObject>) -> String,
 ): String = withContext(Dispatchers.IO) {
     val tokenRequest = Request.Builder()
@@ -52,14 +51,8 @@ internal suspend fun withLiveConnection(
         .build()
     val socket = liveCheckClient.newWebSocket(request, object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
-            val setup = JSONObject()
-                .put("model", "models/gemini-3.8-live")
-                .put("generationConfig", JSONObject().put("responseModalities", org.json.JSONArray().put("AUDIO")))
-            if (manualTurn) {
-                setup.put("realtimeInputConfig", JSONObject()
-                    .put("automaticActivityDetection", JSONObject().put("disabled", true)))
-            }
-            if (!webSocket.send(JSONObject().put("setup", setup).toString())) ready.complete(false)
+            val setup = """{"setup":{"model":"models/gemini-3.8-live","generationConfig":{"responseModalities":["AUDIO"]}}}"""
+            if (!webSocket.send(setup)) ready.complete(false)
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
