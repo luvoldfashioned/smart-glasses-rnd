@@ -2,9 +2,10 @@ from datetime import datetime
 import os
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Response
 from google import genai
-from google.genai import types
+from google.genai import errors, types
+from httpx import RequestError
 from pydantic import BaseModel
 
 from prompts import CompanionReply, SENIOR_COMPANION_SYSTEM_PROMPT
@@ -23,6 +24,37 @@ class UserMessageRequest(BaseModel):
 @app.get("/health")
 def health_check():
     return {"status": "ok", "time": datetime.now().isoformat()}
+
+
+@app.post("/v1/live-tokens")
+def create_live_token(response: Response):
+    api_key = os.getenv("GEMINI_API_KEY")
+    if not api_key or api_key == "your_api_key_here":
+        raise HTTPException(status_code=503, detail="GEMINI_API_KEY is not configured.")
+
+    try:
+        with genai.Client(api_key=api_key, http_options={"api_version": "v1beta"}) as client:
+            token = client.auth_tokens.create(
+                config=types.CreateAuthTokenConfig(
+                    uses=1,
+                    live_connect_constraints=types.LiveConnectConstraints(
+                        model="gemini-3.8-live",
+                        config=types.LiveConnectConfig(response_modalities=["AUDIO"]),
+                    ),
+                )
+            )
+    except errors.APIError as exc:
+        if exc.code == 429:
+            raise HTTPException(status_code=429, detail="Gemini API quota exceeded.") from None
+        raise HTTPException(status_code=502, detail="Gemini Live token issuance failed.") from None
+    except RequestError:
+        raise HTTPException(status_code=502, detail="Could not reach Gemini API.") from None
+
+    if not token.name:
+        raise HTTPException(status_code=502, detail="Gemini returned an empty token.")
+
+    response.headers["Cache-Control"] = "no-store"
+    return {"token": token.name}
 
 
 @app.post("/chat", response_model=CompanionReply)

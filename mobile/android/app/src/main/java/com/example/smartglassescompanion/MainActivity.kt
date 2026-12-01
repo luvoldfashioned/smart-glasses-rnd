@@ -25,6 +25,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -222,6 +223,8 @@ class MainActivity : ComponentActivity() {
             var isRecording by rememberSaveable { mutableStateOf(false) }
             var isPlaying by rememberSaveable { mutableStateOf(false) }
             var isStreaming by rememberSaveable { mutableStateOf(false) }
+            var isCheckingLive by remember { mutableStateOf(false) }
+            var liveStatus by remember { mutableStateOf("") }
             val scope = rememberCoroutineScope()
             val outputFile = File(cacheDir, "test_record.m4a")
             val requestMicrophone = rememberLauncherForActivityResult(
@@ -306,6 +309,22 @@ class MainActivity : ComponentActivity() {
                     }
                 ) {
                     Text(if (isStreaming) "실시간 수음 종료" else "실시간 수음 시작")
+                }
+                if (BuildConfig.DEBUG) {
+                    Button(enabled = !isCheckingLive, onClick = {
+                        isCheckingLive = true
+                        liveStatus = "Gemini Live 연결 확인 중..."
+                        scope.launch {
+                            try {
+                                liveStatus = checkLiveConnection()
+                            } finally {
+                                isCheckingLive = false
+                            }
+                        }
+                    }) {
+                        Text("연결 테스트")
+                    }
+                    if (liveStatus.isNotEmpty()) Text(liveStatus)
                 }
             }
         }

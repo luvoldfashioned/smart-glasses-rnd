@@ -20,6 +20,12 @@ cd mobile/android
 
 ```powershell
 cd server
-copy .env.example .env
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
 uvicorn main:app --reload --port 8000
 ```
+
+### Gemini Live 연결 테스트
+
+`server/.env`에 개발용 `GEMINI_API_KEY`를 설정하고 로컬 서버를 실행합니다.
+USB로 연결한 Android 기기에 `adb -d reverse tcp:8000 tcp:8000`을 실행하고 디버그 앱에서 **연결 테스트**를 누릅니다.
+Gemini에서 세션 준비 응답을 받으면 **Gemini Live 연결 성공**이 표시됩니다. 이 테스트는 음성을 전송하지 않습니다.
