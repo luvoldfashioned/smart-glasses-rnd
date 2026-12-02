@@ -39,12 +39,15 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.WebSocket
+import org.json.JSONObject
 
 class MainActivity : ComponentActivity() {
     private var recorder: MediaRecorder? = null
@@ -193,7 +196,17 @@ class MainActivity : ComponentActivity() {
         onStatus: (String) -> Unit,
         onRoute: (String) -> Unit,
     ): String = withLiveConnection { socket, messages ->
-        try {
+        runVoiceTurnInSession(socket, messages, finishQuestion, onStatus, onRoute)
+    }
+
+    private suspend fun runVoiceTurnInSession(
+        socket: WebSocket,
+        messages: ReceiveChannel<JSONObject>,
+        finishQuestion: CompletableDeferred<Unit>,
+        onStatus: (String) -> Unit,
+        onRoute: (String) -> Unit,
+    ): String {
+        return try {
             check(enableBluetoothMic(w610Only = true)) { "W610을 연결한 뒤 다시 시도하세요" }
             val audioManager = getSystemService(AudioManager::class.java)
             // 장치 지정이 성공해도 Android가 통화 경로를 확정하기까지 시간이 걸릴 수 있다.
