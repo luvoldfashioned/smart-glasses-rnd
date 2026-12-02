@@ -42,12 +42,26 @@ internal suspend fun WebSocket.finishQuestionAudio() {
     check(send("""{"realtimeInput":{"audioStreamEnd":true}}""")) { "질문 끝을 보내지 못했습니다" }
 }
 
-internal suspend fun receiveLiveReply(messages: ReceiveChannel<JSONObject>): ByteArray =
+internal data class LiveReply(
+    val audio: ByteArray,
+    val userText: String,
+    val assistantText: String,
+)
+
+internal suspend fun receiveLiveReply(messages: ReceiveChannel<JSONObject>): LiveReply =
     withTimeoutOrNull(20_000) {
         val reply = ByteArrayOutputStream()
+        val userTranscript = StringBuilder()
+        val assistantTranscript = StringBuilder()
         for (message in messages) {
             check(!message.has("error")) { "Gemini가 음성 요청을 처리하지 못했습니다" }
             val content = message.optJSONObject("serverContent") ?: continue
+            content.optJSONObject("inputTranscription")?.optString("text")?.let {
+                if (it.isNotEmpty()) userTranscript.append(it)
+            }
+            content.optJSONObject("outputTranscription")?.optString("text")?.let {
+                if (it.isNotEmpty()) assistantTranscript.append(it)
+            }
             val parts = content.optJSONObject("modelTurn")?.optJSONArray("parts")
             if (parts != null) {
                 for (index in 0 until parts.length()) {
@@ -59,7 +73,11 @@ internal suspend fun receiveLiveReply(messages: ReceiveChannel<JSONObject>): Byt
             }
             if (content.optBoolean("turnComplete")) {
                 check(reply.size() > 0) { "Gemini가 대화를 끝냈지만 음성 답변이 없습니다" }
-                return@withTimeoutOrNull reply.toByteArray()
+                return@withTimeoutOrNull LiveReply(
+                    audio = reply.toByteArray(),
+                    userText = userTranscript.toString().trim(),
+                    assistantText = assistantTranscript.toString().trim(),
+                )
             }
         }
         error("음성 답변이 오기 전에 Gemini 연결이 닫혔습니다")

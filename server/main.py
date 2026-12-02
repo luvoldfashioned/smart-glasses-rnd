@@ -46,6 +46,8 @@ def create_live_token(response: Response):
                         config=types.LiveConnectConfig(
                             response_modalities=["AUDIO"],
                             system_instruction=LIVE_COMPANION_SYSTEM_PROMPT,
+                            input_audio_transcription=types.AudioTranscriptionConfig(),
+                            output_audio_transcription=types.AudioTranscriptionConfig(),
                         ),
                     ),
                 )

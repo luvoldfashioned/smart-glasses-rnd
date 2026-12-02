@@ -195,14 +195,16 @@ class MainActivity : ComponentActivity() {
         finishQuestion: CompletableDeferred<Unit>,
         onStatus: (String) -> Unit,
         onRoute: (String) -> Unit,
+        onTranscript: (String) -> Unit = {},
     ): String = withLiveConnection { socket, messages ->
-        runVoiceTurnInSession(socket, messages, finishQuestion, onStatus, onRoute)
+        runVoiceTurnInSession(socket, messages, finishQuestion, onStatus, onRoute, onTranscript)
     }
 
     private suspend fun runVoiceSession(
         onTurnReady: (CompletableDeferred<Unit>) -> Unit,
         onStatus: (String) -> Unit,
         onRoute: (String) -> Unit,
+        onTranscript: (String) -> Unit = {},
     ): String = withLiveConnection { socket, messages ->
         try {
             val outputDevice = acquireW610CommunicationDevice()
@@ -217,6 +219,7 @@ class MainActivity : ComponentActivity() {
                     finishQuestion = finishTurn,
                     onStatus = { status -> onStatus("${turn}턴 · $status") },
                     onRoute = onRoute,
+                    onTranscript = onTranscript,
                     existingOutputDevice = outputDevice,
                 )
                 turn += 1
@@ -247,6 +250,7 @@ class MainActivity : ComponentActivity() {
         finishQuestion: CompletableDeferred<Unit>,
         onStatus: (String) -> Unit,
         onRoute: (String) -> Unit,
+        onTranscript: (String) -> Unit = {},
         existingOutputDevice: AudioDeviceInfo? = null,
     ): String {
         val manageBluetooth = existingOutputDevice == null
@@ -286,8 +290,18 @@ class MainActivity : ComponentActivity() {
                 onRoute("W610 입력 ${sentBytes / 32}ms · 최대 신호 $peak/32768")
             }
             val reply = receiveLiveReply(messages)
-            runOnUiThread { onStatus("답변 재생 중...") }
-            playLiveReply(reply, outputDevice) { route ->
+            val transcript = buildString {
+                if (reply.userText.isNotEmpty()) append("나: ${reply.userText}")
+                if (reply.assistantText.isNotEmpty()) {
+                    if (isNotEmpty()) append("\n")
+                    append("말벗: ${reply.assistantText}")
+                }
+            }
+            runOnUiThread {
+                if (transcript.isNotEmpty()) onTranscript(transcript)
+                onStatus("답변 재생 중...")
+            }
+            playLiveReply(reply.audio, outputDevice) { route ->
                 runOnUiThread { onRoute("녹음·재생 장치: ${formatDevice(route)}") }
             }
             "한 턴 완료 · 마이크 해제"
@@ -348,6 +362,7 @@ class MainActivity : ComponentActivity() {
             var isStreaming by rememberSaveable { mutableStateOf(false) }
             var isCheckingLive by remember { mutableStateOf(false) }
             var liveStatus by remember { mutableStateOf("") }
+            var transcriptStatus by remember { mutableStateOf("") }
             var finishQuestion by remember { mutableStateOf<CompletableDeferred<Unit>?>(null) }
             var isSessionActive by remember { mutableStateOf(false) }
             var isListeningTouch by remember { mutableStateOf(false) }
@@ -481,7 +496,12 @@ class MainActivity : ComponentActivity() {
                                     liveStatus = "Gemini Live 연결 중..."
                                     liveJob = scope.launch {
                                         try {
-                                            liveStatus = runVoiceTurn(finished, { liveStatus = it }, { routeInfo = it })
+                                            liveStatus = runVoiceTurn(
+                                                finished,
+                                                { liveStatus = it },
+                                                { routeInfo = it },
+                                                { transcriptStatus = it },
+                                            )
                                         } catch (e: CancellationException) {
                                             liveStatus = "질문 테스트 종료"
                                             throw e
@@ -515,6 +535,7 @@ class MainActivity : ComponentActivity() {
                                                 onTurnReady = { finishQuestion = it },
                                                 onStatus = { liveStatus = it },
                                                 onRoute = { routeInfo = it },
+                                                onTranscript = { transcriptStatus = it },
                                             )
                                         } catch (e: CancellationException) {
                                             liveStatus = "연속 대화 종료 · 마이크 해제"
@@ -535,6 +556,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     if (liveStatus.isNotEmpty()) Text(liveStatus)
+                    if (transcriptStatus.isNotEmpty()) Text(transcriptStatus)
                     Button(onClick = {
                         isListeningTouch = !isListeningTouch
                         touchStatus = if (isListeningTouch) "안경 오른쪽 다리를 2회 탭 해보세요" else "안경 터치 감지 종료"
