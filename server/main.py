@@ -8,7 +8,11 @@ from google.genai import errors, types
 from httpx import RequestError
 from pydantic import BaseModel
 
-from prompts import CompanionReply, SENIOR_COMPANION_SYSTEM_PROMPT
+from prompts import (
+    CompanionReply,
+    LIVE_COMPANION_SYSTEM_PROMPT,
+    SENIOR_COMPANION_SYSTEM_PROMPT,
+)
 
 load_dotenv()
 
@@ -39,7 +43,10 @@ def create_live_token(response: Response):
                     uses=1,
                     live_connect_constraints=types.LiveConnectConstraints(
                         model="gemini-3.8-live",
-                        config=types.LiveConnectConfig(response_modalities=["AUDIO"]),
+                        config=types.LiveConnectConfig(
+                            response_modalities=["AUDIO"],
+                            system_instruction=LIVE_COMPANION_SYSTEM_PROMPT,
+                        ),
                     ),
                 )
             )
