@@ -199,25 +199,59 @@ class MainActivity : ComponentActivity() {
         runVoiceTurnInSession(socket, messages, finishQuestion, onStatus, onRoute)
     }
 
+    private suspend fun runVoiceSession(
+        onTurnReady: (CompletableDeferred<Unit>) -> Unit,
+        onStatus: (String) -> Unit,
+        onRoute: (String) -> Unit,
+    ): String = withLiveConnection { socket, messages ->
+        try {
+            val outputDevice = acquireW610CommunicationDevice()
+            var turn = 1
+            while (currentCoroutineContext().isActive) {
+                while (messages.tryReceive().isSuccess) Unit
+                val finishTurn = CompletableDeferred<Unit>()
+                runOnUiThread { onTurnReady(finishTurn) }
+                runVoiceTurnInSession(
+                    socket = socket,
+                    messages = messages,
+                    finishQuestion = finishTurn,
+                    onStatus = { status -> onStatus("${turn}턴 · $status") },
+                    onRoute = onRoute,
+                    existingOutputDevice = outputDevice,
+                )
+                turn += 1
+            }
+            "연속 대화 종료 · 마이크 해제"
+        } finally {
+            disableBluetoothMic()
+        }
+    }
+
+    private suspend fun acquireW610CommunicationDevice(): AudioDeviceInfo {
+        check(enableBluetoothMic(w610Only = true)) { "W610을 연결한 뒤 다시 시도하세요" }
+        val audioManager = getSystemService(AudioManager::class.java)
+        // 장치 지정이 성공해도 Android가 통화 경로를 확정하기까지 시간이 걸릴 수 있다.
+        return withTimeoutOrNull(3_000) {
+            var device = audioManager.communicationDevice
+            while (!device.isW610Audio()) {
+                delay(50)
+                device = audioManager.communicationDevice
+            }
+            device
+        } ?: error("W610 통화 경로 전환 시간이 초과됐습니다. 안경 연결을 확인해 주세요.")
+    }
+
     private suspend fun runVoiceTurnInSession(
         socket: WebSocket,
         messages: ReceiveChannel<JSONObject>,
         finishQuestion: CompletableDeferred<Unit>,
         onStatus: (String) -> Unit,
         onRoute: (String) -> Unit,
+        existingOutputDevice: AudioDeviceInfo? = null,
     ): String {
+        val manageBluetooth = existingOutputDevice == null
         return try {
-            check(enableBluetoothMic(w610Only = true)) { "W610을 연결한 뒤 다시 시도하세요" }
-            val audioManager = getSystemService(AudioManager::class.java)
-            // 장치 지정이 성공해도 Android가 통화 경로를 확정하기까지 시간이 걸릴 수 있다.
-            val outputDevice = withTimeoutOrNull(3_000) {
-                var device = audioManager.communicationDevice
-                while (!device.isW610Audio()) {
-                    delay(50)
-                    device = audioManager.communicationDevice
-                }
-                device
-            } ?: error("W610 통화 경로 전환 시간이 초과됐습니다. 안경 연결을 확인해 주세요.")
+            val outputDevice = existingOutputDevice ?: acquireW610CommunicationDevice()
             val routeDeadline = SystemClock.elapsedRealtime() + 1_000
             var sentAudio = false
             var sentBytes = 0
@@ -258,7 +292,7 @@ class MainActivity : ComponentActivity() {
             }
             "한 턴 완료 · 마이크 해제"
         } finally {
-            disableBluetoothMic()
+            if (manageBluetooth) disableBluetoothMic()
         }
     }
 
@@ -304,6 +338,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        volumeControlStream = AudioManager.STREAM_VOICE_CALL
         setContent {
             val microphone = Manifest.permission.RECORD_AUDIO
             var status by rememberSaveable { mutableStateOf("말벗 대기 중") }
@@ -314,6 +349,7 @@ class MainActivity : ComponentActivity() {
             var isCheckingLive by remember { mutableStateOf(false) }
             var liveStatus by remember { mutableStateOf("") }
             var finishQuestion by remember { mutableStateOf<CompletableDeferred<Unit>?>(null) }
+            var isSessionActive by remember { mutableStateOf(false) }
             var isListeningTouch by remember { mutableStateOf(false) }
             var touchCount by remember { mutableStateOf(0) }
             var touchStatus by remember { mutableStateOf("") }
@@ -345,7 +381,7 @@ class MainActivity : ComponentActivity() {
                 Text(status)
                 Text(routeInfo)
                 Button(
-                    enabled = !isRecording && !isPlaying && !isStreaming && finishQuestion == null,
+                    enabled = !isRecording && !isPlaying && !isStreaming && !isSessionActive && finishQuestion == null,
                     onClick = {
                         if (checkSelfPermission(microphone) == PackageManager.PERMISSION_GRANTED) {
                             scope.launch {
@@ -368,7 +404,7 @@ class MainActivity : ComponentActivity() {
                     Text(if (isRecording) "녹음 중..." else "10초 녹음 시작")
                 }
                 Button(
-                    enabled = !isRecording && !isPlaying && !isStreaming && finishQuestion == null,
+                    enabled = !isRecording && !isPlaying && !isStreaming && !isSessionActive && finishQuestion == null,
                     onClick = {
                         isPlaying = true
                         status = "재생 중..."
@@ -385,7 +421,7 @@ class MainActivity : ComponentActivity() {
                     Text(if (isPlaying) "재생 중..." else "녹음 재생")
                 }
                 Button(
-                    enabled = !isRecording && !isPlaying && finishQuestion == null,
+                    enabled = !isRecording && !isPlaying && !isSessionActive && finishQuestion == null,
                     onClick = {
                         if (isStreaming) {
                             streamJob?.cancel()
@@ -415,7 +451,7 @@ class MainActivity : ComponentActivity() {
                     Text(if (isStreaming) "실시간 수음 종료" else "실시간 수음 시작")
                 }
                 if (BuildConfig.DEBUG) {
-                    Button(enabled = !isCheckingLive && finishQuestion == null, onClick = {
+                    Button(enabled = !isCheckingLive && !isSessionActive && finishQuestion == null, onClick = {
                         isCheckingLive = true
                         liveStatus = "Gemini Live 연결 확인 중..."
                         scope.launch {
@@ -431,7 +467,7 @@ class MainActivity : ComponentActivity() {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                         Button(
                             enabled = !isCheckingLive && !isRecording && !isPlaying && !isStreaming &&
-                                (finishQuestion == null || liveStatus == "말씀하세요"),
+                                ((!isSessionActive && finishQuestion == null) || liveStatus.endsWith("말씀하세요")),
                             onClick = {
                                 val active = finishQuestion
                                 if (active != null) {
@@ -460,7 +496,42 @@ class MainActivity : ComponentActivity() {
                                 }
                             },
                         ) {
-                            Text(if (finishQuestion == null) "질문 시작" else "질문 보내기")
+                            Text(if (!isSessionActive && finishQuestion == null) "질문 시작" else "질문 보내기")
+                        }
+                        Button(
+                            enabled = isSessionActive || (!isCheckingLive && !isRecording && !isPlaying && !isStreaming && finishQuestion == null),
+                            onClick = {
+                                if (isSessionActive) {
+                                    liveJob?.cancel()
+                                    liveJob = null
+                                } else if (checkSelfPermission(microphone) != PackageManager.PERMISSION_GRANTED) {
+                                    requestMicrophone.launch(microphone)
+                                } else {
+                                    isSessionActive = true
+                                    liveStatus = "연속 대화 연결 중..."
+                                    liveJob = scope.launch {
+                                        try {
+                                            liveStatus = runVoiceSession(
+                                                onTurnReady = { finishQuestion = it },
+                                                onStatus = { liveStatus = it },
+                                                onRoute = { routeInfo = it },
+                                            )
+                                        } catch (e: CancellationException) {
+                                            liveStatus = "연속 대화 종료 · 마이크 해제"
+                                            throw e
+                                        } catch (e: IllegalStateException) {
+                                            liveStatus = e.message ?: "연속 대화 실패"
+                                        } catch (_: Exception) {
+                                            liveStatus = "연속 대화 실패"
+                                        } finally {
+                                            finishQuestion = null
+                                            isSessionActive = false
+                                        }
+                                    }
+                                }
+                            },
+                        ) {
+                            Text(if (isSessionActive) "연속 대화 종료" else "연속 대화 시작")
                         }
                     }
                     if (liveStatus.isNotEmpty()) Text(liveStatus)
