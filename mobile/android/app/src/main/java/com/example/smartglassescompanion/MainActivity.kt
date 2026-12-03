@@ -39,7 +39,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -221,6 +223,7 @@ class MainActivity : ComponentActivity() {
                     onRoute = onRoute,
                     onTranscript = onTranscript,
                     existingOutputDevice = outputDevice,
+                    autoFinishQuestion = true,
                 )
                 turn += 1
             }
@@ -252,14 +255,20 @@ class MainActivity : ComponentActivity() {
         onRoute: (String) -> Unit,
         onTranscript: (String) -> Unit = {},
         existingOutputDevice: AudioDeviceInfo? = null,
-    ): String {
+        autoFinishQuestion: Boolean = false,
+    ): String = coroutineScope {
         val manageBluetooth = existingOutputDevice == null
-        return try {
+        try {
             val outputDevice = existingOutputDevice ?: acquireW610CommunicationDevice()
+            val pendingReply = async { receiveLiveReply(messages) }
             val routeDeadline = SystemClock.elapsedRealtime() + 1_000
-            var sentAudio = false
+            var routeReady = false
             var sentBytes = 0
             var peak = 0
+            var consecutiveSpeechMs = 0
+            var silenceMs = 0
+            var heardSpeech = false
+            val preRoll = ArrayDeque<ByteArray>()
             // 녹음을 끝낸 뒤에도 답변 재생이 끝날 때까지 안경 통화 경로를 유지한다.
             withTimeoutOrNull(15_000) {
                 streamPcm(onRoute = {}, onProgress = {}, manageBluetooth = false) { recorder, buffer, size ->
@@ -267,29 +276,60 @@ class MainActivity : ComponentActivity() {
                     val input = recorder.routedDevice
                     if (!input.isW610Audio()) {
                         // 경로 전환 중에는 폰 마이크에서 읽힌 버퍼를 버린다.
-                        check(!sentAudio && SystemClock.elapsedRealtime() < routeDeadline) { "녹음 장치가 W610으로 확인되지 않았습니다" }
+                        check(!routeReady && SystemClock.elapsedRealtime() < routeDeadline) { "녹음 장치가 W610으로 확인되지 않았습니다" }
                         return@streamPcm true
                     }
-                    if (!sentAudio) {
+                    if (!routeReady) {
+                        routeReady = true
                         runOnUiThread {
                             onRoute("녹음 장치: ${formatDevice(input)}")
                             onStatus("말씀하세요")
                         }
                     }
-                    check(socket.sendQuestionAudio(buffer, size)) { "질문 음성을 보내지 못했습니다" }
-                    sentBytes += size
-                    peak = maxOf(peak, pcmPeak(buffer, size))
-                    sentAudio = true
-                    true
+                    val framePeak = pcmPeak(buffer, size)
+                    peak = maxOf(peak, framePeak)
+                    if (autoFinishQuestion && !heardSpeech) {
+                        if (preRoll.size == 8) preRoll.removeFirst()
+                        preRoll.addLast(buffer.copyOf(size))
+                        consecutiveSpeechMs = if (pcmHasSustainedLevel(buffer, size)) {
+                            consecutiveSpeechMs + size / 32
+                        } else {
+                            0
+                        }
+                        if (consecutiveSpeechMs < 120) return@streamPcm true
+                        heardSpeech = true
+                        for (frame in preRoll) {
+                            check(socket.sendQuestionAudio(frame, frame.size)) { "질문 음성을 보내지 못했습니다" }
+                            sentBytes += frame.size
+                        }
+                        preRoll.clear()
+                    } else {
+                        check(socket.sendQuestionAudio(buffer, size)) { "질문 음성을 보내지 못했습니다" }
+                        sentBytes += size
+                        if (autoFinishQuestion) {
+                            silenceMs = if (pcmHasSustainedLevel(buffer, size)) 0 else silenceMs + size / 32
+                        }
+                    }
+                    silenceMs < 2_000
                 }
             }
-            check(sentAudio) { "질문 음성을 보내지 못했습니다" }
-            socket.finishQuestionAudio()
+            check(!autoFinishQuestion || heardSpeech || finishQuestion.isCompleted) {
+                "말소리를 감지하지 못했습니다. 안경 마이크를 확인하고 다시 시작해 주세요."
+            }
+            if (autoFinishQuestion && finishQuestion.isCompleted && !heardSpeech) {
+                for (frame in preRoll) {
+                    check(socket.sendQuestionAudio(frame, frame.size)) { "질문 음성을 보내지 못했습니다" }
+                    sentBytes += frame.size
+                }
+            }
+            check(sentBytes > 0) { "질문 음성을 보내지 못했습니다" }
+            socket.finishQuestionAudio(addTrailingSilence = !autoFinishQuestion)
             runOnUiThread {
                 onStatus("답변 기다리는 중...")
                 onRoute("W610 입력 ${sentBytes / 32}ms · 최대 신호 $peak/32768")
             }
-            val reply = receiveLiveReply(messages)
+            val reply = withTimeoutOrNull(20_000) { pendingReply.await() }
+                ?: error("Gemini 음성 답변 대기 시간이 초과됐습니다")
             val transcript = buildString {
                 if (reply.userText.isNotEmpty()) append("나: ${reply.userText}")
                 if (reply.assistantText.isNotEmpty()) {

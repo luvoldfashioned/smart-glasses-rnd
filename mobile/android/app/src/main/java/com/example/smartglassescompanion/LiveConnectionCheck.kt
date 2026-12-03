@@ -1,5 +1,6 @@
 package com.example.smartglassescompanion
 
+import android.util.Log
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
@@ -60,6 +61,7 @@ internal suspend fun withLiveConnection(
             if (message.has("setupComplete")) {
                 ready.complete(true)
             } else if (messages.trySend(message).isFailure) {
+                Log.w("SsudamLive", "Live response queue rejected a message")
                 messages.close()
                 webSocket.cancel()
             }
@@ -70,12 +72,14 @@ internal suspend fun withLiveConnection(
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            Log.w("SsudamLive", "Live socket closing (code=$code)")
             webSocket.close(1000, null)
             ready.complete(false)
             messages.close()
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            Log.w("SsudamLive", "Live socket failure (${t.javaClass.simpleName}, HTTP ${response?.code})")
             ready.complete(false)
             messages.close()
         }
