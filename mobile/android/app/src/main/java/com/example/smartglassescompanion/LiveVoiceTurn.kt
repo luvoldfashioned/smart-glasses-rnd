@@ -1,0 +1,136 @@
+package com.example.smartglassescompanion
+
+import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
+import android.media.AudioFormat
+import android.media.AudioTrack
+import android.util.Base64
+import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.WebSocket
+import org.json.JSONObject
+
+internal fun AudioDeviceInfo?.isW610Audio(): Boolean =
+    this != null && productName.toString().contains("W610", ignoreCase = true) &&
+        (type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || type == AudioDeviceInfo.TYPE_BLE_HEADSET)
+
+internal fun WebSocket.sendQuestionAudio(buffer: ByteArray, size: Int): Boolean {
+    val audio = JSONObject()
+        .put("mimeType", "audio/pcm;rate=16000")
+        .put("data", Base64.encodeToString(buffer, 0, size, Base64.NO_WRAP))
+    return send(JSONObject().put("realtimeInput", JSONObject().put("audio", audio)).toString())
+}
+
+internal fun pcmPeak(buffer: ByteArray, size: Int): Int {
+    var peak = 0
+    for (index in 0 until size - 1 step 2) {
+        val sample = (buffer[index + 1].toInt() shl 8) or (buffer[index].toInt() and 0xff)
+        peak = maxOf(peak, kotlin.math.abs(sample))
+    }
+    return peak
+}
+
+internal fun pcmHasSustainedLevel(buffer: ByteArray, size: Int): Boolean {
+    var energy = 0L
+    val sampleCount = size / 2
+    for (index in 0 until sampleCount * 2 step 2) {
+        val sample = (buffer[index + 1].toInt() shl 8) or (buffer[index].toInt() and 0xff)
+        energy += sample * sample
+    }
+    // Compare mean square with an RMS floor without taking a square root for every frame.
+    return sampleCount > 0 && energy >= 70L * 70 * sampleCount
+}
+
+internal suspend fun WebSocket.finishQuestionAudio(addTrailingSilence: Boolean) {
+    // 마이크를 닫은 뒤 합성 무음으로 발화 감지가 문장 끝을 처리할 시간을 준다.
+    if (addTrailingSilence) {
+        val silence = ByteArray(6_400)
+        repeat(5) {
+            check(sendQuestionAudio(silence, silence.size)) { "질문 끝의 무음을 보내지 못했습니다" }
+            delay(200)
+        }
+    }
+    check(send("""{"realtimeInput":{"audioStreamEnd":true}}""")) { "질문 끝을 보내지 못했습니다" }
+}
+
+internal data class LiveReply(
+    val audio: ByteArray,
+    val userText: String,
+    val assistantText: String,
+)
+
+internal suspend fun receiveLiveReply(messages: ReceiveChannel<JSONObject>): LiveReply {
+    val reply = ByteArrayOutputStream()
+    val userTranscript = StringBuilder()
+    val assistantTranscript = StringBuilder()
+    for (message in messages) {
+        check(!message.has("error")) { "Gemini가 음성 요청을 처리하지 못했습니다" }
+        val content = message.optJSONObject("serverContent") ?: continue
+        content.optJSONObject("inputTranscription")?.optString("text")?.let {
+            if (it.isNotEmpty()) userTranscript.append(it)
+        }
+        content.optJSONObject("outputTranscription")?.optString("text")?.let {
+            if (it.isNotEmpty()) assistantTranscript.append(it)
+        }
+        val parts = content.optJSONObject("modelTurn")?.optJSONArray("parts")
+        if (parts != null) {
+            for (index in 0 until parts.length()) {
+                val audio = parts.optJSONObject(index)?.optJSONObject("inlineData") ?: continue
+                if (!audio.optString("mimeType").startsWith("audio/pcm")) continue
+                reply.write(Base64.decode(audio.getString("data"), Base64.DEFAULT))
+                check(reply.size() <= 24_000 * 2 * 20) { "답변 오디오가 너무 깁니다" }
+            }
+        }
+        if (content.optBoolean("turnComplete")) {
+            check(reply.size() > 0) { "Gemini가 대화를 끝냈지만 음성 답변이 없습니다" }
+            return LiveReply(
+                audio = reply.toByteArray(),
+                userText = userTranscript.toString().trim(),
+                assistantText = assistantTranscript.toString().trim(),
+            )
+        }
+    }
+    error("음성 답변이 오기 전에 Gemini 연결이 닫혔습니다")
+}
+
+internal suspend fun playLiveReply(reply: ByteArray, device: AudioDeviceInfo, onRoute: (AudioDeviceInfo) -> Unit) {
+    // 재생 경로를 확인하는 동안 답변의 첫 음절이 지나가지 않도록 앞에 무음을 둔다.
+    val silence = ByteArray(24_000 * 2 / 4)
+    val track = AudioTrack.Builder()
+        .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+        .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+            .setSampleRate(24_000).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
+        .setBufferSizeInBytes(silence.size + reply.size)
+        .setTransferMode(AudioTrack.MODE_STATIC)
+        .build()
+    try {
+        check(track.state == AudioTrack.STATE_NO_STATIC_DATA) { "음성 재생 장치를 초기화하지 못했습니다" }
+        check(track.setPreferredDevice(device)) { "W610 재생 장치를 지정하지 못했습니다" }
+        val audio = silence + reply
+        check(track.write(audio, 0, audio.size) == audio.size) { "답변 음성을 준비하지 못했습니다" }
+        track.setVolume(0f)
+        track.play()
+        val route = withTimeoutOrNull(250) {
+            var actual = track.routedDevice
+            while (!actual.isW610Audio()) {
+                delay(10)
+                actual = track.routedDevice
+            }
+            actual
+        } ?: error("재생 장치가 W610으로 확인되지 않았습니다")
+        onRoute(route)
+        track.setVolume(1f)
+        check(withTimeoutOrNull(22_000) {
+            while (track.playbackHeadPosition < audio.size / 2) {
+                check(track.routedDevice.isW610Audio()) { "W610 재생 연결이 끊겼습니다" }
+                delay(20)
+            }
+            true
+        } == true) { "답변 재생 시간이 초과됐습니다" }
+    } finally {
+        track.release()
+    }
+}
