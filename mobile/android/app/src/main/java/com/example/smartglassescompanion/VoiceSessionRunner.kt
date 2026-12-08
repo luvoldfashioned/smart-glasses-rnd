@@ -15,6 +15,7 @@ import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.coroutineScope
@@ -141,8 +142,11 @@ internal suspend fun Context.runVoiceSession(
     onRoute: (String) -> Unit,
     onTranscript: (String) -> Unit = {},
 ): String = withLiveConnection { socket, messages ->
+    var outputDevice: AudioDeviceInfo? = null
     try {
-        val outputDevice = acquireW610CommunicationDevice()
+        val device = acquireW610CommunicationDevice()
+        outputDevice = device
+        playReadyChime(device)
         var turn = 1
         while (currentCoroutineContext().isActive) {
             while (messages.tryReceive().isSuccess) Unit
@@ -155,14 +159,22 @@ internal suspend fun Context.runVoiceSession(
                 onStatus = { status -> onStatus("${turn}턴 · $status") },
                 onRoute = onRoute,
                 onTranscript = onTranscript,
-                existingOutputDevice = outputDevice,
+                existingOutputDevice = device,
                 autoFinishQuestion = true,
             )
             turn += 1
         }
         "연속 대화 종료 · 마이크 해제"
     } finally {
-        disableBluetoothMic()
+        withContext(NonCancellable) {
+            outputDevice?.let {
+                if (runCatching { playEndChime(it) }.isSuccess) {
+                    // 블루투스 SCO 출력 버퍼에 남은 종료음 여운이 끊기지 않도록 대기한다.
+                    delay(350)
+                }
+            }
+            disableBluetoothMic()
+        }
     }
 }
 
