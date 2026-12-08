@@ -6,6 +6,9 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.util.Base64
 import java.io.ByteArrayOutputStream
+import kotlin.math.PI
+import kotlin.math.exp
+import kotlin.math.sin
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
@@ -133,4 +136,36 @@ internal suspend fun playLiveReply(reply: ByteArray, device: AudioDeviceInfo, on
     } finally {
         track.release()
     }
+}
+
+private fun buildChimePcm(notes: List<Pair<Double, Int>>, totalMs: Int): ByteArray {
+    val sampleRate = 24_000
+    val totalSamples = sampleRate * totalMs / 1_000
+    val out = ByteArrayOutputStream(totalSamples * 2)
+    for (i in 0 until totalSamples) {
+        var mixed = 0.0
+        for ((freq, startMs) in notes) {
+            val local = i - sampleRate * startMs / 1_000
+            if (local < 0) continue
+            val t = local.toDouble() / sampleRate
+            val attack = (t / 0.008).coerceAtMost(1.0)
+            val decay = exp(-t * 9.0)
+            val wave = sin(2.0 * PI * freq * t) + 0.22 * sin(4.0 * PI * freq * t)
+            mixed += wave * attack * decay
+        }
+        val sample = (mixed * 3_200.0).toInt().coerceIn(-32_767, 32_767)
+        out.write(sample and 0xff)
+        out.write((sample shr 8) and 0xff)
+    }
+    return out.toByteArray()
+}
+
+internal suspend fun playReadyChime(device: AudioDeviceInfo) {
+    val notes = listOf(523.25 to 0, 659.25 to 75, 783.99 to 150)
+    playLiveReply(buildChimePcm(notes, totalMs = 420), device) {}
+}
+
+internal suspend fun playEndChime(device: AudioDeviceInfo) {
+    val notes = listOf(783.99 to 0, 659.25 to 90, 523.25 to 180)
+    playLiveReply(buildChimePcm(notes, totalMs = 520), device) {}
 }

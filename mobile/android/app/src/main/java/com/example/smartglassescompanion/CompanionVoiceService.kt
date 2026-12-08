@@ -76,8 +76,12 @@ class CompanionVoiceService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            sessionJob?.cancel()
-            stopSelf()
+            val job = sessionJob
+            if (job != null && job.isActive) {
+                job.cancel()
+            } else {
+                stopSelf()
+            }
             return START_NOT_STICKY
         }
         if (sessionJob?.isActive == true) return START_NOT_STICKY
