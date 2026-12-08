@@ -6,6 +6,9 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.os.Build
 import android.os.IBinder
 import kotlinx.coroutines.CancellationException
@@ -47,6 +50,27 @@ class CompanionVoiceService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var sessionJob: Job? = null
+    @Volatile
+    private var disconnectedByBluetooth = false
+    private var audioCallbackRegistered = false
+
+    private val audioDeviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesRemoved(removedDevices: Array<AudioDeviceInfo>) {
+            if (disconnectedByBluetooth || sessionJob?.isActive != true) return
+            if (removedDevices.none { it.isW610Audio() }) return
+            val audioManager = getSystemService(AudioManager::class.java)
+            if (
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                audioManager.availableCommunicationDevices.any { it.isW610Audio() }
+            ) {
+                return
+            }
+            disconnectedByBluetooth = true
+            _uiState.update { it.copy(status = "안경 연결이 끊겨 대화를 종료했어요") }
+            sessionJob?.cancel()
+            stopSelf()
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -78,6 +102,8 @@ class CompanionVoiceService : Service() {
         }
 
         _uiState.value = VoiceSessionUiState(active = true, status = "연속 대화 연결 중...")
+        disconnectedByBluetooth = false
+        registerBluetoothWatch()
         sessionJob = serviceScope.launch {
             try {
                 val result = runVoiceSession(
@@ -93,13 +119,16 @@ class CompanionVoiceService : Service() {
                 )
                 _uiState.update { it.copy(status = result) }
             } catch (e: CancellationException) {
-                _uiState.update { it.copy(status = "연속 대화 종료 · 마이크 해제") }
+                if (!disconnectedByBluetooth) {
+                    _uiState.update { it.copy(status = "연속 대화 종료 · 마이크 해제") }
+                }
                 throw e
             } catch (e: IllegalStateException) {
                 _uiState.update { it.copy(status = e.message ?: "연속 대화 실패") }
             } catch (_: Exception) {
                 _uiState.update { it.copy(status = "연속 대화 실패") }
             } finally {
+                unregisterBluetoothWatch()
                 currentTurnFinish = null
                 _uiState.update { it.copy(active = false) }
                 stopSelf()
@@ -109,12 +138,25 @@ class CompanionVoiceService : Service() {
     }
 
     override fun onDestroy() {
+        unregisterBluetoothWatch()
         sessionJob?.cancel()
         serviceScope.cancel()
         currentTurnFinish = null
         _uiState.update { it.copy(active = false) }
         disableBluetoothMic()
         super.onDestroy()
+    }
+
+    private fun registerBluetoothWatch() {
+        if (audioCallbackRegistered) return
+        getSystemService(AudioManager::class.java).registerAudioDeviceCallback(audioDeviceCallback, null)
+        audioCallbackRegistered = true
+    }
+
+    private fun unregisterBluetoothWatch() {
+        if (!audioCallbackRegistered) return
+        getSystemService(AudioManager::class.java).unregisterAudioDeviceCallback(audioDeviceCallback)
+        audioCallbackRegistered = false
     }
 
     private fun ensureNotificationChannel() {
