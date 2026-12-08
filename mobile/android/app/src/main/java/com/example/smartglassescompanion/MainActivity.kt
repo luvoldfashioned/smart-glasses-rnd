@@ -15,6 +15,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -22,6 +23,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.DisposableEffect
@@ -289,14 +295,14 @@ class MainActivity : ComponentActivity() {
                     val framePeak = pcmPeak(buffer, size)
                     peak = maxOf(peak, framePeak)
                     if (autoFinishQuestion && !heardSpeech) {
-                        if (preRoll.size == 8) preRoll.removeFirst()
+                        if (preRoll.size == 25) preRoll.removeFirst()
                         preRoll.addLast(buffer.copyOf(size))
                         consecutiveSpeechMs = if (pcmHasSustainedLevel(buffer, size)) {
                             consecutiveSpeechMs + size / 32
                         } else {
                             0
                         }
-                        if (consecutiveSpeechMs < 120) return@streamPcm true
+                        if (consecutiveSpeechMs < 80) return@streamPcm true
                         heardSpeech = true
                         for (frame in preRoll) {
                             check(socket.sendQuestionAudio(frame, frame.size)) { "질문 음성을 보내지 못했습니다" }
@@ -313,6 +319,7 @@ class MainActivity : ComponentActivity() {
                     silenceMs < 2_000
                 }
             }
+            val speechEndAt = SystemClock.elapsedRealtime()
             check(!autoFinishQuestion || heardSpeech || finishQuestion.isCompleted) {
                 "말소리를 감지하지 못했습니다. 안경 마이크를 확인하고 다시 시작해 주세요."
             }
@@ -324,12 +331,14 @@ class MainActivity : ComponentActivity() {
             }
             check(sentBytes > 0) { "질문 음성을 보내지 못했습니다" }
             socket.finishQuestionAudio(addTrailingSilence = !autoFinishQuestion)
+            val finishSentAt = SystemClock.elapsedRealtime()
             runOnUiThread {
                 onStatus("답변 기다리는 중...")
                 onRoute("W610 입력 ${sentBytes / 32}ms · 최대 신호 $peak/32768")
             }
             val reply = withTimeoutOrNull(20_000) { pendingReply.await() }
                 ?: error("Gemini 음성 답변 대기 시간이 초과됐습니다")
+            val replyReadyAt = SystemClock.elapsedRealtime()
             val transcript = buildString {
                 if (reply.userText.isNotEmpty()) append("나: ${reply.userText}")
                 if (reply.assistantText.isNotEmpty()) {
@@ -342,7 +351,18 @@ class MainActivity : ComponentActivity() {
                 onStatus("답변 재생 중...")
             }
             playLiveReply(reply.audio, outputDevice) { route ->
-                runOnUiThread { onRoute("녹음·재생 장치: ${formatDevice(route)}") }
+                val playStartAt = SystemClock.elapsedRealtime()
+                val finishMs = finishSentAt - speechEndAt
+                val replyMs = replyReadyAt - finishSentAt
+                val playPrepMs = playStartAt - replyReadyAt
+                val afterDetectMs = playStartAt - speechEndAt
+                Log.i(
+                    "SsudamLive",
+                    "latency silence=${silenceMs}ms finish=${finishMs}ms reply=${replyMs}ms playPrep=${playPrepMs}ms afterDetect=${afterDetectMs}ms"
+                )
+                runOnUiThread {
+                    onRoute("녹음·재생: ${formatDevice(route)} · 지연 무음${silenceMs}+전송${finishMs}+응답${replyMs}+준비${playPrepMs}ms")
+                }
             }
             "한 턴 완료 · 마이크 해제"
         } finally {
@@ -568,6 +588,7 @@ class MainActivity : ComponentActivity() {
                                     requestMicrophone.launch(microphone)
                                 } else {
                                     isSessionActive = true
+                                    transcriptStatus = ""
                                     liveStatus = "연속 대화 연결 중..."
                                     liveJob = scope.launch {
                                         try {
@@ -575,7 +596,9 @@ class MainActivity : ComponentActivity() {
                                                 onTurnReady = { finishQuestion = it },
                                                 onStatus = { liveStatus = it },
                                                 onRoute = { routeInfo = it },
-                                                onTranscript = { transcriptStatus = it },
+                                                onTranscript = { line ->
+                                                    transcriptStatus = if (transcriptStatus.isEmpty()) line else "$transcriptStatus\n\n$line"
+                                                },
                                             )
                                         } catch (e: CancellationException) {
                                             liveStatus = "연속 대화 종료 · 마이크 해제"
@@ -596,7 +619,16 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     if (liveStatus.isNotEmpty()) Text(liveStatus)
-                    if (transcriptStatus.isNotEmpty()) Text(transcriptStatus)
+                    if (transcriptStatus.isNotEmpty()) {
+                        Text(
+                            text = transcriptStatus,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 180.dp)
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 16.dp),
+                        )
+                    }
                     Button(onClick = {
                         isListeningTouch = !isListeningTouch
                         touchStatus = if (isListeningTouch) "안경 오른쪽 다리를 2회 탭 해보세요" else "안경 터치 감지 종료"

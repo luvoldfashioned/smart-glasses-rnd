@@ -40,7 +40,7 @@ internal fun pcmHasSustainedLevel(buffer: ByteArray, size: Int): Boolean {
         energy += sample * sample
     }
     // Compare mean square with an RMS floor without taking a square root for every frame.
-    return sampleCount > 0 && energy >= 120L * 120 * sampleCount
+    return sampleCount > 0 && energy >= 70L * 70 * sampleCount
 }
 
 internal suspend fun WebSocket.finishQuestionAudio(addTrailingSilence: Boolean) {

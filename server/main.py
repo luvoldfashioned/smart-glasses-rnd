@@ -45,6 +45,7 @@ def create_live_token(response: Response):
                         model="gemini-3.8-live",
                         config=types.LiveConnectConfig(
                             response_modalities=["AUDIO"],
+                            speech_config=types.SpeechConfig(language_code="ko-KR"),
                             system_instruction=LIVE_COMPANION_SYSTEM_PROMPT,
                             input_audio_transcription=types.AudioTranscriptionConfig(),
                             output_audio_transcription=types.AudioTranscriptionConfig(),
