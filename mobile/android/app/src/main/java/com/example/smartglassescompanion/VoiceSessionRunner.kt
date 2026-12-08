@@ -1,0 +1,276 @@
+package com.example.smartglassescompanion
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.media.AudioDeviceInfo
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.AudioRouting
+import android.media.MediaRecorder
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.WebSocket
+import org.json.JSONObject
+
+internal fun formatAudioDevice(device: AudioDeviceInfo?): String {
+    if (device == null) return "장치 미확인"
+    val typeName = when (device.type) {
+        AudioDeviceInfo.TYPE_BUILTIN_MIC -> "내장 마이크"
+        AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "내장 스피커"
+        AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "블루투스 통화(SCO)"
+        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> "블루투스 미디어(A2DP)"
+        AudioDeviceInfo.TYPE_BLE_HEADSET -> "BLE 헤드셋"
+        else -> "TYPE_${device.type}"
+    }
+    return "${device.productName} ($typeName)"
+}
+
+internal suspend fun Context.enableBluetoothMic(w610Only: Boolean = false): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
+    val audioManager = getSystemService(AudioManager::class.java)
+    val btMic = audioManager.availableCommunicationDevices.firstOrNull {
+        if (w610Only) it.isW610Audio() else {
+            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+        }
+    } ?: return false
+    audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+    val selected = audioManager.setCommunicationDevice(btMic)
+    if (selected) delay(500)
+    return selected
+}
+
+internal fun Context.disableBluetoothMic() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+    val audioManager = getSystemService(AudioManager::class.java)
+    audioManager.clearCommunicationDevice()
+    audioManager.mode = AudioManager.MODE_NORMAL
+}
+
+@SuppressLint("MissingPermission")
+internal suspend fun Context.streamPcm(
+    onRoute: (String) -> Unit,
+    onProgress: (Long) -> Unit,
+    manageBluetooth: Boolean = true,
+    onChunk: ((AudioRecord, ByteArray, Int) -> Boolean)? = null,
+) = withContext(Dispatchers.IO) {
+    if (manageBluetooth) enableBluetoothMic()
+    val sampleRate = 16_000
+    val chunkBytes = 1280
+    val minBuffer = AudioRecord.getMinBufferSize(
+        sampleRate,
+        AudioFormat.CHANNEL_IN_MONO,
+        AudioFormat.ENCODING_PCM_16BIT
+    )
+    val audioRecord = AudioRecord(
+        MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+        sampleRate,
+        AudioFormat.CHANNEL_IN_MONO,
+        AudioFormat.ENCODING_PCM_16BIT,
+        maxOf(minBuffer, chunkBytes * 4)
+    )
+    val buffer = ByteArray(chunkBytes)
+    var totalBytes = 0L
+    try {
+        check(audioRecord.state == AudioRecord.STATE_INITIALIZED) { "AudioRecord 초기화 실패" }
+        audioRecord.addOnRoutingChangedListener(
+            AudioRouting.OnRoutingChangedListener { router ->
+                onRoute("실시간 수음 장치: ${formatAudioDevice(router.routedDevice)}")
+            },
+            Handler(Looper.getMainLooper())
+        )
+        audioRecord.startRecording()
+        onRoute("실시간 수음 장치: ${formatAudioDevice(audioRecord.routedDevice)}")
+        while (currentCoroutineContext().isActive) {
+            val readCount = audioRecord.read(buffer, 0, buffer.size)
+            if (onChunk != null) {
+                check(readCount >= 0) { "W610에서 음성을 읽지 못했습니다" }
+                if (readCount > 0 && !onChunk(audioRecord, buffer, readCount)) break
+            }
+            if (readCount > 0) {
+                totalBytes += readCount
+                onProgress(totalBytes)
+            }
+        }
+    } finally {
+        runCatching { audioRecord.stop() }
+        audioRecord.release()
+        if (manageBluetooth) disableBluetoothMic()
+    }
+}
+
+internal suspend fun Context.acquireW610CommunicationDevice(): AudioDeviceInfo {
+    check(enableBluetoothMic(w610Only = true)) { "W610을 연결한 뒤 다시 시도하세요" }
+    val audioManager = getSystemService(AudioManager::class.java)
+    // 장치 지정이 성공해도 Android가 통화 경로를 확정하기까지 시간이 걸릴 수 있다.
+    return withTimeoutOrNull(3_000) {
+        var device = audioManager.communicationDevice
+        while (!device.isW610Audio()) {
+            delay(50)
+            device = audioManager.communicationDevice
+        }
+        device
+    } ?: error("W610 통화 경로 전환 시간이 초과됐습니다. 안경 연결을 확인해 주세요.")
+}
+
+internal suspend fun Context.runVoiceTurn(
+    finishQuestion: CompletableDeferred<Unit>,
+    onStatus: (String) -> Unit,
+    onRoute: (String) -> Unit,
+    onTranscript: (String) -> Unit = {},
+): String = withLiveConnection { socket, messages ->
+    runVoiceTurnInSession(socket, messages, finishQuestion, onStatus, onRoute, onTranscript)
+}
+
+internal suspend fun Context.runVoiceSession(
+    onTurnReady: (CompletableDeferred<Unit>) -> Unit,
+    onStatus: (String) -> Unit,
+    onRoute: (String) -> Unit,
+    onTranscript: (String) -> Unit = {},
+): String = withLiveConnection { socket, messages ->
+    try {
+        val outputDevice = acquireW610CommunicationDevice()
+        var turn = 1
+        while (currentCoroutineContext().isActive) {
+            while (messages.tryReceive().isSuccess) Unit
+            val finishTurn = CompletableDeferred<Unit>()
+            onTurnReady(finishTurn)
+            runVoiceTurnInSession(
+                socket = socket,
+                messages = messages,
+                finishQuestion = finishTurn,
+                onStatus = { status -> onStatus("${turn}턴 · $status") },
+                onRoute = onRoute,
+                onTranscript = onTranscript,
+                existingOutputDevice = outputDevice,
+                autoFinishQuestion = true,
+            )
+            turn += 1
+        }
+        "연속 대화 종료 · 마이크 해제"
+    } finally {
+        disableBluetoothMic()
+    }
+}
+
+internal suspend fun Context.runVoiceTurnInSession(
+    socket: WebSocket,
+    messages: ReceiveChannel<JSONObject>,
+    finishQuestion: CompletableDeferred<Unit>,
+    onStatus: (String) -> Unit,
+    onRoute: (String) -> Unit,
+    onTranscript: (String) -> Unit = {},
+    existingOutputDevice: AudioDeviceInfo? = null,
+    autoFinishQuestion: Boolean = false,
+): String = coroutineScope {
+    val manageBluetooth = existingOutputDevice == null
+    try {
+        val outputDevice = existingOutputDevice ?: acquireW610CommunicationDevice()
+        val pendingReply = async { receiveLiveReply(messages) }
+        val routeDeadline = SystemClock.elapsedRealtime() + 1_000
+        var routeReady = false
+        var sentBytes = 0
+        var peak = 0
+        var consecutiveSpeechMs = 0
+        var silenceMs = 0
+        var heardSpeech = false
+        val preRoll = ArrayDeque<ByteArray>()
+        // 녹음을 끝낸 뒤에도 답변 재생이 끝날 때까지 안경 통화 경로를 유지한다.
+        withTimeoutOrNull(15_000) {
+            streamPcm(onRoute = {}, onProgress = {}, manageBluetooth = false) { recorder, buffer, size ->
+                if (finishQuestion.isCompleted) return@streamPcm false
+                val input = recorder.routedDevice
+                if (!input.isW610Audio()) {
+                    // 경로 전환 중에는 폰 마이크에서 읽힌 버퍼를 버린다.
+                    check(!routeReady && SystemClock.elapsedRealtime() < routeDeadline) { "녹음 장치가 W610으로 확인되지 않았습니다" }
+                    return@streamPcm true
+                }
+                if (!routeReady) {
+                    routeReady = true
+                    onRoute("녹음 장치: ${formatAudioDevice(input)}")
+                    onStatus("말씀하세요")
+                }
+                val framePeak = pcmPeak(buffer, size)
+                peak = maxOf(peak, framePeak)
+                if (autoFinishQuestion && !heardSpeech) {
+                    if (preRoll.size == 25) preRoll.removeFirst()
+                    preRoll.addLast(buffer.copyOf(size))
+                    consecutiveSpeechMs = if (pcmHasSustainedLevel(buffer, size)) {
+                        consecutiveSpeechMs + size / 32
+                    } else {
+                        0
+                    }
+                    if (consecutiveSpeechMs < 80) return@streamPcm true
+                    heardSpeech = true
+                    for (frame in preRoll) {
+                        check(socket.sendQuestionAudio(frame, frame.size)) { "질문 음성을 보내지 못했습니다" }
+                        sentBytes += frame.size
+                    }
+                    preRoll.clear()
+                } else {
+                    check(socket.sendQuestionAudio(buffer, size)) { "질문 음성을 보내지 못했습니다" }
+                    sentBytes += size
+                    if (autoFinishQuestion) {
+                        silenceMs = if (pcmHasSustainedLevel(buffer, size)) 0 else silenceMs + size / 32
+                    }
+                }
+                silenceMs < 2_000
+            }
+        }
+        val speechEndAt = SystemClock.elapsedRealtime()
+        check(!autoFinishQuestion || heardSpeech || finishQuestion.isCompleted) {
+            "말소리를 감지하지 못했습니다. 안경 마이크를 확인하고 다시 시작해 주세요."
+        }
+        if (autoFinishQuestion && finishQuestion.isCompleted && !heardSpeech) {
+            for (frame in preRoll) {
+                check(socket.sendQuestionAudio(frame, frame.size)) { "질문 음성을 보내지 못했습니다" }
+                sentBytes += frame.size
+            }
+        }
+        check(sentBytes > 0) { "질문 음성을 보내지 못했습니다" }
+        socket.finishQuestionAudio(addTrailingSilence = !autoFinishQuestion)
+        val finishSentAt = SystemClock.elapsedRealtime()
+        onStatus("답변 기다리는 중...")
+        onRoute("W610 입력 ${sentBytes / 32}ms · 최대 신호 $peak/32768")
+        val reply = withTimeoutOrNull(20_000) { pendingReply.await() }
+            ?: error("Gemini 음성 답변 대기 시간이 초과됐습니다")
+        val replyReadyAt = SystemClock.elapsedRealtime()
+        val transcript = buildString {
+            if (reply.userText.isNotEmpty()) append("나: ${reply.userText}")
+            if (reply.assistantText.isNotEmpty()) {
+                if (isNotEmpty()) append("\n")
+                append("말벗: ${reply.assistantText}")
+            }
+        }
+        if (transcript.isNotEmpty()) onTranscript(transcript)
+        onStatus("답변 재생 중...")
+        playLiveReply(reply.audio, outputDevice) { route ->
+            val playStartAt = SystemClock.elapsedRealtime()
+            val finishMs = finishSentAt - speechEndAt
+            val replyMs = replyReadyAt - finishSentAt
+            val playPrepMs = playStartAt - replyReadyAt
+            val afterDetectMs = playStartAt - speechEndAt
+            Log.i(
+                "SsudamLive",
+                "latency silence=${silenceMs}ms finish=${finishMs}ms reply=${replyMs}ms playPrep=${playPrepMs}ms afterDetect=${afterDetectMs}ms"
+            )
+            onRoute("녹음·재생: ${formatAudioDevice(route)} · 지연 무음${silenceMs}+전송${finishMs}+응답${replyMs}+준비${playPrepMs}ms")
+        }
+        "한 턴 완료 · 마이크 해제"
+    } finally {
+        if (manageBluetooth) disableBluetoothMic()
+    }
+}
