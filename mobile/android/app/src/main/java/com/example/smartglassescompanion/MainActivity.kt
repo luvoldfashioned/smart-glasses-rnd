@@ -292,7 +292,7 @@ class MainActivity : ComponentActivity() {
                     }
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                         Button(
-                            enabled = !isCheckingLive && !isRecording && !isPlaying && !isStreaming &&
+                            enabled = !sessionState.stopping && !isCheckingLive && !isRecording && !isPlaying && !isStreaming &&
                                 ((!sessionState.active && finishQuestion == null) || displayLiveStatus.endsWith("말씀하세요")),
                             onClick = {
                                 if (sessionState.active) {
@@ -335,7 +335,8 @@ class MainActivity : ComponentActivity() {
                             Text(if (!sessionState.active && finishQuestion == null) "질문 시작" else "질문 보내기")
                         }
                         Button(
-                            enabled = sessionState.active || (!isCheckingLive && !isRecording && !isPlaying && !isStreaming && finishQuestion == null),
+                            enabled = !sessionState.stopping &&
+                                (sessionState.active || (!isCheckingLive && !isRecording && !isPlaying && !isStreaming && finishQuestion == null)),
                             onClick = {
                                 if (sessionState.active) {
                                     startService(
@@ -357,7 +358,11 @@ class MainActivity : ComponentActivity() {
                                 }
                             },
                         ) {
-                            Text(if (sessionState.active) "연속 대화 종료" else "연속 대화 시작")
+                            Text(when {
+                                sessionState.stopping -> "대화 종료 중…"
+                                sessionState.active -> "연속 대화 종료"
+                                else -> "연속 대화 시작"
+                            })
                         }
                     }
                     if (displayLiveStatus.isNotEmpty()) Text(displayLiveStatus)
