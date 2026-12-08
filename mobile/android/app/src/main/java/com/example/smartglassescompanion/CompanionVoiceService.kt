@@ -25,6 +25,8 @@ import kotlinx.coroutines.launch
 
 data class VoiceSessionUiState(
     val active: Boolean = false,
+    val starting: Boolean = false,
+    val stopping: Boolean = false,
     val status: String = "",
     val route: String = "",
     val transcript: String = "",
@@ -46,11 +48,19 @@ class CompanionVoiceService : Service() {
         fun finishCurrentTurn() {
             currentTurnFinish?.complete(Unit)
         }
+
+        fun markStarting() {
+            _uiState.update {
+                if (it.active || it.starting || it.stopping) it
+                else VoiceSessionUiState(active = true, starting = true, status = "연속 대화 연결 중...")
+            }
+        }
     }
 
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // 시작·종료 요청과 세션 정리가 겹치지 않도록 서비스 콜백과 같은 스레드를 사용한다.
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var sessionJob: Job? = null
-    @Volatile
+    private var latestStartId = 0
     private var disconnectedByBluetooth = false
     private var audioCallbackRegistered = false
 
@@ -66,25 +76,27 @@ class CompanionVoiceService : Service() {
                 return
             }
             disconnectedByBluetooth = true
-            _uiState.update { it.copy(status = "안경 연결이 끊겨 대화를 종료했어요") }
+            _uiState.update { it.copy(starting = false, stopping = true, status = "안경 연결이 끊겨 대화를 종료했어요") }
             sessionJob?.cancel()
-            stopSelf()
         }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        latestStartId = startId
         if (intent?.action == ACTION_STOP) {
             val job = sessionJob
-            if (job != null && job.isActive) {
+            if (job == null) {
+                stopSelfResult(startId)
+            } else if (!_uiState.value.stopping) {
+                _uiState.update { it.copy(stopping = true, status = "대화 종료 중…") }
                 job.cancel()
-            } else {
-                stopSelf()
             }
             return START_NOT_STICKY
         }
-        if (sessionJob?.isActive == true) return START_NOT_STICKY
+        // 취소된 작업도 종료음을 재생하고 SCO를 해제할 때까지 통화 경로를 사용한다.
+        if (sessionJob != null) return START_NOT_STICKY
 
         ensureNotificationChannel()
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -105,14 +117,14 @@ class CompanionVoiceService : Service() {
             startForeground(NOTIFICATION_ID, notification)
         }
 
-        _uiState.value = VoiceSessionUiState(active = true, status = "연속 대화 연결 중...")
+        _uiState.value = VoiceSessionUiState(active = true, starting = true, status = "연속 대화 연결 중...")
         disconnectedByBluetooth = false
         registerBluetoothWatch()
         sessionJob = serviceScope.launch {
             try {
                 val result = runVoiceSession(
                     onTurnReady = { currentTurnFinish = it },
-                    onStatus = { status -> _uiState.update { it.copy(status = status) } },
+                    onStatus = { status -> _uiState.update { it.copy(starting = false, status = status) } },
                     onRoute = { route -> _uiState.update { it.copy(route = route) } },
                     onTranscript = { line ->
                         _uiState.update { state ->
@@ -123,7 +135,7 @@ class CompanionVoiceService : Service() {
                 )
                 _uiState.update { it.copy(status = result) }
             } catch (e: CancellationException) {
-                if (!disconnectedByBluetooth) {
+                if (sessionJob != null && !disconnectedByBluetooth) {
                     _uiState.update { it.copy(status = "연속 대화 종료 · 마이크 해제") }
                 }
                 throw e
@@ -132,10 +144,14 @@ class CompanionVoiceService : Service() {
             } catch (_: Exception) {
                 _uiState.update { it.copy(status = "연속 대화 실패") }
             } finally {
-                unregisterBluetoothWatch()
-                currentTurnFinish = null
-                _uiState.update { it.copy(active = false) }
-                stopSelf()
+                if (sessionJob != null) {
+                    unregisterBluetoothWatch()
+                    currentTurnFinish = null
+                    sessionJob = null
+                    // 처리 대기 중인 새 시작 요청이 있으면 이전 세션의 종료가 서비스를 멈추지 않게 한다.
+                    stopSelfResult(latestStartId)
+                    _uiState.update { it.copy(active = false, starting = false, stopping = false) }
+                }
             }
         }
         return START_NOT_STICKY
@@ -143,10 +159,10 @@ class CompanionVoiceService : Service() {
 
     override fun onDestroy() {
         unregisterBluetoothWatch()
-        sessionJob?.cancel()
+        sessionJob = null
         serviceScope.cancel()
         currentTurnFinish = null
-        _uiState.update { it.copy(active = false) }
+        _uiState.update { it.copy(active = false, starting = false, stopping = false) }
         disableBluetoothMic()
         super.onDestroy()
     }
