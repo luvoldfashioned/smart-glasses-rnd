@@ -295,6 +295,7 @@ internal suspend fun Context.runVoiceTurnInSession(
         check(sentBytes > 0) { "질문 음성을 보내지 못했습니다" }
         socket.finishQuestionAudio(addTrailingSilence = !autoFinishQuestion)
         val finishSentAt = SystemClock.elapsedRealtime()
+        Log.i("SsudamLive", "input sentMs=${sentBytes / 32} peak=$peak heardSpeech=$heardSpeech silence=${silenceMs}ms")
         onStatus("답변 기다리는 중...")
         onRoute("W610 입력 ${sentBytes / 32}ms · 최대 신호 $peak/32768")
         val reply = streamLiveReply(messages, outputDevice) { route ->
