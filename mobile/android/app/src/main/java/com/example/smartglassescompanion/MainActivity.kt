@@ -156,6 +156,7 @@ class MainActivity : ComponentActivity() {
             var transcriptStatus by remember { mutableStateOf("") }
             var finishQuestion by remember { mutableStateOf<CompletableDeferred<Unit>?>(null) }
             var showServiceState by remember { mutableStateOf(false) }
+            var showHistory by rememberSaveable { mutableStateOf(false) }
             var isListeningTouch by remember { mutableStateOf(false) }
             var touchCount by remember { mutableStateOf(0) }
             var touchStatus by remember { mutableStateOf("") }
@@ -199,6 +200,9 @@ class MainActivity : ComponentActivity() {
                 startVoiceService()
             }
 
+            if (showHistory) {
+                SessionHistoryScreen(onClose = { showHistory = false })
+            } else {
             Column(
                 modifier = Modifier.fillMaxSize(),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -368,6 +372,12 @@ class MainActivity : ComponentActivity() {
                             })
                         }
                     }
+                    Button(
+                        enabled = !sessionState.active && !sessionState.starting && !sessionState.stopping,
+                        onClick = { showHistory = true },
+                    ) {
+                        Text("지난 대화 다시 보기")
+                    }
                     if (displayLiveStatus.isNotEmpty()) Text(displayLiveStatus)
                     if (displayTranscript.isNotEmpty()) {
                         Text(
@@ -387,6 +397,7 @@ class MainActivity : ComponentActivity() {
                     }
                     if (touchStatus.isNotEmpty()) Text(touchStatus)
                 }
+            }
             }
         }
     }

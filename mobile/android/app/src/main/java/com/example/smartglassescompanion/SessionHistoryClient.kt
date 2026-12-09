@@ -18,6 +18,28 @@ private val historyClient = OkHttpClient.Builder()
     .callTimeout(10, TimeUnit.SECONDS)
     .build()
 
+internal data class SessionSummaryItem(
+    val sessionId: String,
+    val startedAt: String,
+    val endedAt: String?,
+    val summary: String,
+    val turnCount: Int,
+)
+
+internal data class SessionTurnItem(
+    val turnNo: Int,
+    val userText: String,
+    val assistantText: String,
+)
+
+internal data class SessionDetail(
+    val sessionId: String,
+    val startedAt: String,
+    val endedAt: String?,
+    val summary: String,
+    val turns: List<SessionTurnItem>,
+)
+
 private suspend fun executeJson(
     label: String,
     request: Request,
@@ -92,4 +114,64 @@ internal suspend fun deleteServerSession(sessionId: String): Boolean {
         .delete()
         .build()
     return executeJson("Delete session", request)
+}
+
+internal suspend fun fetchServerSessions(): List<SessionSummaryItem>? {
+    var result: List<SessionSummaryItem>? = null
+    val request = Request.Builder()
+        .url("$SERVER_BASE_URL/v1/sessions")
+        .get()
+        .build()
+    executeJson("Fetch sessions", request) { json ->
+        val array = json.optJSONArray("sessions")
+        val list = mutableListOf<SessionSummaryItem>()
+        if (array != null) {
+            for (index in 0 until array.length()) {
+                val item = array.optJSONObject(index) ?: continue
+                list.add(
+                    SessionSummaryItem(
+                        sessionId = item.optString("session_id"),
+                        startedAt = item.optString("started_at"),
+                        endedAt = if (item.isNull("ended_at")) null else item.optString("ended_at"),
+                        summary = item.optString("summary"),
+                        turnCount = item.optInt("turn_count"),
+                    )
+                )
+            }
+        }
+        result = list
+    }
+    return result
+}
+
+internal suspend fun fetchServerSessionDetail(sessionId: String): SessionDetail? {
+    var result: SessionDetail? = null
+    val request = Request.Builder()
+        .url("$SERVER_BASE_URL/v1/sessions/$sessionId")
+        .get()
+        .build()
+    executeJson("Fetch session detail", request) { json ->
+        val turnsArray = json.optJSONArray("turns")
+        val turns = mutableListOf<SessionTurnItem>()
+        if (turnsArray != null) {
+            for (index in 0 until turnsArray.length()) {
+                val turn = turnsArray.optJSONObject(index) ?: continue
+                turns.add(
+                    SessionTurnItem(
+                        turnNo = turn.optInt("turn_no"),
+                        userText = turn.optString("user_text"),
+                        assistantText = turn.optString("assistant_text"),
+                    )
+                )
+            }
+        }
+        result = SessionDetail(
+            sessionId = json.optString("session_id"),
+            startedAt = json.optString("started_at"),
+            endedAt = if (json.isNull("ended_at")) null else json.optString("ended_at"),
+            summary = json.optString("summary"),
+            turns = turns,
+        )
+    }
+    return result
 }
