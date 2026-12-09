@@ -42,7 +42,7 @@ internal fun pcmHasSustainedLevel(buffer: ByteArray, size: Int): Boolean {
         val sample = (buffer[index + 1].toInt() shl 8) or (buffer[index].toInt() and 0xff)
         energy += sample * sample
     }
-    // Compare mean square with an RMS floor without taking a square root for every frame.
+    // 프레임마다 제곱근을 구하지 않고 평균 제곱값으로 최소 음량 기준을 비교한다.
     return sampleCount > 0 && energy >= 70L * 70 * sampleCount
 }
 

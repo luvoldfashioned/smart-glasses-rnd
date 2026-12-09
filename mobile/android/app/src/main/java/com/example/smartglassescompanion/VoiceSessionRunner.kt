@@ -15,6 +15,7 @@ import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.ReceiveChannel
@@ -22,6 +23,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.WebSocket
@@ -143,15 +145,19 @@ internal suspend fun Context.runVoiceSession(
     onTranscript: (String) -> Unit = {},
 ): String = withLiveConnection { socket, messages ->
     var outputDevice: AudioDeviceInfo? = null
+    var serverSessionId: String? = null
+    var recordedTurns = 0
     try {
         val device = acquireW610CommunicationDevice()
         outputDevice = device
+        serverSessionId = startServerSession()
         playReadyChime(device)
         var turn = 1
         while (currentCoroutineContext().isActive) {
             while (messages.tryReceive().isSuccess) Unit
             val finishTurn = CompletableDeferred<Unit>()
             onTurnReady(finishTurn)
+            val currentTurn = turn
             runVoiceTurnInSession(
                 socket = socket,
                 messages = messages,
@@ -161,6 +167,12 @@ internal suspend fun Context.runVoiceSession(
                 onTranscript = onTranscript,
                 existingOutputDevice = device,
                 autoFinishQuestion = true,
+                onTurnRecorded = { userText, assistantText ->
+                    val sid = serverSessionId ?: return@runVoiceTurnInSession
+                    if (saveServerTurn(sid, currentTurn, userText, assistantText)) {
+                        recordedTurns += 1
+                    }
+                },
             )
             turn += 1
         }
@@ -174,6 +186,13 @@ internal suspend fun Context.runVoiceSession(
                 }
             }
             disableBluetoothMic()
+            serverSessionId?.let { sid ->
+                if (recordedTurns > 0) {
+                    completeServerSession(sid)
+                } else {
+                    deleteServerSession(sid)
+                }
+            }
         }
     }
 }
@@ -187,8 +206,10 @@ internal suspend fun Context.runVoiceTurnInSession(
     onTranscript: (String) -> Unit = {},
     existingOutputDevice: AudioDeviceInfo? = null,
     autoFinishQuestion: Boolean = false,
+    onTurnRecorded: (suspend (String, String) -> Unit)? = null,
 ): String = coroutineScope {
     val manageBluetooth = existingOutputDevice == null
+    var saveTurnJob: Job? = null
     try {
         val outputDevice = existingOutputDevice ?: acquireW610CommunicationDevice()
         val pendingReply = async { receiveLiveReply(messages) }
@@ -268,6 +289,12 @@ internal suspend fun Context.runVoiceTurnInSession(
             }
         }
         if (transcript.isNotEmpty()) onTranscript(transcript)
+        if (onTurnRecorded != null && (reply.userText.isNotEmpty() || reply.assistantText.isNotEmpty())) {
+            // 답변 재생 지연을 늘리지 않기 위해 턴 저장을 병렬로 시작한다.
+            saveTurnJob = launch(NonCancellable) {
+                onTurnRecorded(reply.userText, reply.assistantText)
+            }
+        }
         onStatus("답변 재생 중...")
         playLiveReply(reply.audio, outputDevice) { route ->
             val playStartAt = SystemClock.elapsedRealtime()
@@ -283,6 +310,9 @@ internal suspend fun Context.runVoiceTurnInSession(
         }
         "한 턴 완료 · 마이크 해제"
     } finally {
+        withContext(NonCancellable) {
+            withTimeoutOrNull(5_000) { saveTurnJob?.join() }
+        }
         if (manageBluetooth) disableBluetoothMic()
     }
 }
