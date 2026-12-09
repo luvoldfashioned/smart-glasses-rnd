@@ -137,3 +137,33 @@ def list_sessions(limit: int = 20, db_path: Path | None = None) -> list[dict]:
             (limit,),
         ).fetchall()
     return [dict(row) for row in rows]
+
+
+def complete_session(session_id: str, summary: str, db_path: Path | None = None) -> dict | None:
+    init_db(db_path)
+    ended_at = datetime.now(timezone.utc).isoformat()
+    with closing(_connect(db_path)) as conn, conn:
+        cursor = conn.execute(
+            "UPDATE sessions SET ended_at = ?, summary = ? WHERE id = ?",
+            (ended_at, summary, session_id),
+        )
+        if cursor.rowcount == 0:
+            return None
+    return {"session_id": session_id, "ended_at": ended_at, "summary": summary}
+
+
+def delete_session(session_id: str, db_path: Path | None = None) -> bool:
+    init_db(db_path)
+    with closing(_connect(db_path)) as conn, conn:
+        cursor = conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+    return cursor.rowcount > 0
+
+
+def get_recent_summaries(limit: int = 3, db_path: Path | None = None) -> list[str]:
+    init_db(db_path)
+    with closing(_connect(db_path)) as conn:
+        rows = conn.execute(
+            "SELECT summary FROM sessions WHERE summary != '' ORDER BY started_at DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    return [row["summary"] for row in rows]

@@ -3,7 +3,10 @@ import sqlite3
 
 from fastapi.testclient import TestClient
 
+from types import SimpleNamespace
+
 import main
+import storage
 
 
 def test_create_session_persists_to_sqlite(tmp_path, monkeypatch):
@@ -77,3 +80,71 @@ def test_list_sessions_returns_turn_count(tmp_path, monkeypatch):
     assert len(sessions) == 1
     assert sessions[0]["session_id"] == session_id
     assert sessions[0]["turn_count"] == 2
+
+
+def test_complete_and_delete_controls_recent_summaries(tmp_path, monkeypatch):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    client = TestClient(main.app)
+    session_id = client.post("/v1/sessions").json()["session_id"]
+
+    completed = client.post(
+        f"/v1/sessions/{session_id}/complete",
+        json={"summary": "비 오는 날 파전을 좋아함."},
+    )
+    assert completed.status_code == 200
+    assert completed.json()["summary"] == "비 오는 날 파전을 좋아함."
+    assert storage.get_recent_summaries() == ["비 오는 날 파전을 좋아함."]
+
+    deleted = client.delete(f"/v1/sessions/{session_id}")
+    assert deleted.status_code == 200
+    assert deleted.json() == {"deleted": True}
+    assert client.get(f"/v1/sessions/{session_id}").status_code == 404
+    assert storage.get_recent_summaries() == []
+
+
+def test_complete_session_uses_fallback_without_api_key(tmp_path, monkeypatch):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    client = TestClient(main.app)
+    session_id = client.post("/v1/sessions").json()["session_id"]
+    client.put(
+        f"/v1/sessions/{session_id}/turns/1",
+        json={"user_text": "내일 손주랑 식물원에 갈 거예요.", "assistant_text": "즐거운 시간 보내세요."},
+    )
+
+    completed = client.post(f"/v1/sessions/{session_id}/complete")
+    assert completed.status_code == 200
+    assert completed.json()["summary"] == "내일 손주랑 식물원에 갈 거예요."
+
+
+def test_live_token_injects_recent_summaries(tmp_path, monkeypatch):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
+    client = TestClient(main.app)
+    session_id = client.post("/v1/sessions").json()["session_id"]
+    client.post(f"/v1/sessions/{session_id}/complete", json={"summary": "손주 동우와 식물원 예정."})
+
+    captured = {}
+
+    class FakeAuthTokens:
+        def create(self, config):
+            captured["config"] = config
+            return SimpleNamespace(name="auth_tokens/fake-token")
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.auth_tokens = FakeAuthTokens()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(main.genai, "Client", FakeClient)
+
+    res = client.post("/v1/live-tokens")
+    assert res.status_code == 200
+    assert res.json() == {"token": "auth_tokens/fake-token"}
+    instruction = captured["config"].live_connect_constraints.config.system_instruction
+    assert "손주 동우와 식물원 예정." in instruction

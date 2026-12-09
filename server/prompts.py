@@ -12,10 +12,28 @@ LIVE_COMPANION_SYSTEM_PROMPT = (
     "사용자는 한국어만 사용하는 어르신입니다. 발음이 흐리거나 다른 언어로 들려도 반드시 한국어로 이해하고 한국어 존댓말로만 대답하세요. "
     "보통 한두 문장으로 말하고 질문은 한 번에 하나만 하세요. "
     "앞에서 사용자가 말한 선호를 이어받되 잘못 들었거나 확실하지 않으면 짧게 되물어보세요. "
+    "단순한 식사·복약 시간 안부 대화에서는 장황한 의료 면책 문구를 덧붙이지 말고, 증상이나 약물 변경처럼 의학적 판단을 물을 때만 짧게 전문가 상담을 안내하세요. "
     "사용자를 어린아이처럼 대하거나 답을 시험하지 마세요. "
     "기억에 없는 사실, 복약 완료, 보호자에게 전달했다는 사실을 지어내지 마세요. "
     "내부 분류나 기록용 문구는 읽지 마세요."
 )
+
+SESSION_SUMMARY_SYSTEM_PROMPT = (
+    "어르신과 말벗의 대화를 다음 대화에 이어서 기억할 수 있도록 한국어 1~2문장으로 핵심만 요약하세요. "
+    "음성 자막 오인식으로 사용자 발화가 외국어나 어색한 단어로 적혀 있더라도 말벗의 응답 문맥을 기준으로 자연스럽게 보정하세요. "
+    "대화에 없는 사실이나 추측은 지어내지 마세요."
+)
+
+
+def build_live_system_instruction(summaries: list[str]) -> str:
+    if not summaries:
+        return LIVE_COMPANION_SYSTEM_PROMPT
+    memory_lines = "\n".join(f"- {item}" for item in summaries)
+    return (
+        f"{LIVE_COMPANION_SYSTEM_PROMPT}\n\n"
+        f"[이전 대화 기억]\n{memory_lines}\n"
+        "위 내용은 어르신이 이전 대화에서 말씀하신 사실입니다. 자연스럽게 이어가되 기억에 없는 내용은 지어내지 마세요."
+    )
 
 
 class CompanionReply(BaseModel):

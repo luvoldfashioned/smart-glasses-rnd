@@ -13,9 +13,13 @@ from prompts import (
     CompanionReply,
     LIVE_COMPANION_SYSTEM_PROMPT,
     SENIOR_COMPANION_SYSTEM_PROMPT,
+    SESSION_SUMMARY_SYSTEM_PROMPT,
+    build_live_system_instruction,
 )
 
 load_dotenv()
+
+SUMMARY_MODEL = "gemini-3.5-flash-lite"
 
 app = FastAPI(title="Smart Glasses Companion API")
 
@@ -29,6 +33,47 @@ class UserMessageRequest(BaseModel):
 class TurnUpsertRequest(BaseModel):
     user_text: str = ""
     assistant_text: str = ""
+
+
+class CompleteSessionRequest(BaseModel):
+    summary: str | None = None
+
+
+def _fallback_summary(turns: list[dict]) -> str:
+    for turn in reversed(turns):
+        user_text = (turn.get("user_text") or "").strip()
+        assistant_text = (turn.get("assistant_text") or "").strip()
+        candidate = user_text or assistant_text
+        if candidate:
+            return candidate[:120]
+    return ""
+
+
+def _summarize_turns(turns: list[dict]) -> str:
+    if not turns:
+        return ""
+    api_key = os.getenv("GEMINI_API_KEY")
+    if not api_key or api_key == "your_api_key_here":
+        return _fallback_summary(turns)
+
+    dialogue_text = "\n".join(
+        f"{t['turn_no']}턴 - 어르신: {t.get('user_text', '')} / 말벗: {t.get('assistant_text', '')}"
+        for t in turns
+    )
+    try:
+        with genai.Client(api_key=api_key) as client:
+            result = client.models.generate_content(
+                model=SUMMARY_MODEL,
+                contents=dialogue_text,
+                config=types.GenerateContentConfig(
+                    system_instruction=SESSION_SUMMARY_SYSTEM_PROMPT,
+                    temperature=0.2,
+                ),
+            )
+        summary = (result.text or "").strip()
+        return summary or _fallback_summary(turns)
+    except (errors.APIError, RequestError):
+        return _fallback_summary(turns)
 
 
 @app.get("/health")
@@ -69,11 +114,32 @@ def get_session(session_id: str):
     return session
 
 
+@app.post("/v1/sessions/{session_id}/complete")
+def complete_session(session_id: str, request: CompleteSessionRequest | None = None):
+    session = storage.get_session(session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Session not found.")
+    if request and request.summary is not None:
+        summary = request.summary.strip()
+    else:
+        summary = _summarize_turns(session["turns"])
+    return storage.complete_session(session_id, summary)
+
+
+@app.delete("/v1/sessions/{session_id}")
+def delete_session(session_id: str):
+    if not storage.delete_session(session_id):
+        raise HTTPException(status_code=404, detail="Session not found.")
+    return {"deleted": True}
+
+
 @app.post("/v1/live-tokens")
 def create_live_token(response: Response):
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key or api_key == "your_api_key_here":
         raise HTTPException(status_code=503, detail="GEMINI_API_KEY is not configured.")
+
+    system_instruction = build_live_system_instruction(storage.get_recent_summaries(limit=3))
 
     try:
         with genai.Client(api_key=api_key, http_options={"api_version": "v1beta"}) as client:
@@ -85,7 +151,7 @@ def create_live_token(response: Response):
                         config=types.LiveConnectConfig(
                             response_modalities=["AUDIO"],
                             speech_config=types.SpeechConfig(language_code="ko-KR"),
-                            system_instruction=LIVE_COMPANION_SYSTEM_PROMPT,
+                            system_instruction=system_instruction,
                             input_audio_transcription=types.AudioTranscriptionConfig(),
                             output_audio_transcription=types.AudioTranscriptionConfig(),
                         ),
