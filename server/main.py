@@ -20,6 +20,7 @@ from prompts import (
 load_dotenv()
 
 SUMMARY_MODEL = "gemini-3.5-flash-lite"
+LIVE_VOICE_NAME = "Sulafat"
 
 app = FastAPI(title="Smart Glasses Companion API")
 
@@ -150,7 +151,14 @@ def create_live_token(response: Response):
                         model="gemini-3.8-live",
                         config=types.LiveConnectConfig(
                             response_modalities=["AUDIO"],
-                            speech_config=types.SpeechConfig(language_code="ko-KR"),
+                            speech_config=types.SpeechConfig(
+                                language_code="ko-KR",
+                                voice_config=types.VoiceConfig(
+                                    prebuilt_voice_config=types.PrebuiltVoiceConfig(
+                                        voice_name=LIVE_VOICE_NAME,
+                                    )
+                                ),
+                            ),
                             system_instruction=system_instruction,
                             input_audio_transcription=types.AudioTranscriptionConfig(),
                             output_audio_transcription=types.AudioTranscriptionConfig(),

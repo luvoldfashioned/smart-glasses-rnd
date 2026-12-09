@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 from types import SimpleNamespace
 
 import main
+import prompts
 import storage
 
 
@@ -148,3 +149,19 @@ def test_live_token_injects_recent_summaries(tmp_path, monkeypatch):
     assert res.json() == {"token": "auth_tokens/fake-token"}
     instruction = captured["config"].live_connect_constraints.config.system_instruction
     assert "손주 동우와 식물원 예정." in instruction
+    assert (
+        captured["config"]
+        .live_connect_constraints.config.speech_config.voice_config.prebuilt_voice_config.voice_name
+        == main.LIVE_VOICE_NAME
+    )
+
+
+def test_build_live_system_instruction_switches_first_greeting_and_memory():
+    first_instruction = prompts.build_live_system_instruction([])
+    assert "[첫 인사 안내]" in first_instruction
+    assert "[이전 대화 기억]" not in first_instruction
+
+    memory_instruction = prompts.build_live_system_instruction(["내일 치과 예약"])
+    assert "[이전 대화 기억]" in memory_instruction
+    assert "내일 치과 예약" in memory_instruction
+    assert "[첫 인사 안내]" not in memory_instruction
