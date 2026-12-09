@@ -148,6 +148,7 @@ def test_live_token_injects_recent_summaries(tmp_path, monkeypatch):
     assert res.status_code == 200
     assert res.json() == {"token": "auth_tokens/fake-token"}
     instruction = captured["config"].live_connect_constraints.config.system_instruction
+    assert captured["config"].live_connect_constraints.config.input_audio_transcription.language_codes == ["ko-KR"]
     assert "손주 동우와 식물원 예정." in instruction
     assert (
         captured["config"]

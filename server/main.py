@@ -160,7 +160,9 @@ def create_live_token(response: Response):
                                 ),
                             ),
                             system_instruction=system_instruction,
-                            input_audio_transcription=types.AudioTranscriptionConfig(),
+                            input_audio_transcription=types.AudioTranscriptionConfig(
+                                language_codes=["ko-KR"],
+                            ),
                             output_audio_transcription=types.AudioTranscriptionConfig(),
                         ),
                     ),
