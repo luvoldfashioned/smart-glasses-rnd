@@ -8,6 +8,7 @@ from google.genai import errors, types
 from httpx import RequestError
 from pydantic import BaseModel
 
+import storage
 from prompts import (
     CompanionReply,
     LIVE_COMPANION_SYSTEM_PROMPT,
@@ -25,9 +26,47 @@ class UserMessageRequest(BaseModel):
     user_text: str
 
 
+class TurnUpsertRequest(BaseModel):
+    user_text: str = ""
+    assistant_text: str = ""
+
+
 @app.get("/health")
 def health_check():
     return {"status": "ok", "time": datetime.now().isoformat()}
+
+
+@app.post("/v1/sessions", status_code=201)
+def create_session():
+    return storage.create_session()
+
+
+@app.put("/v1/sessions/{session_id}/turns/{turn_no}")
+def upsert_session_turn(session_id: str, turn_no: int, request: TurnUpsertRequest):
+    if turn_no < 1:
+        raise HTTPException(status_code=422, detail="turn_no must be >= 1.")
+    turn = storage.upsert_turn(
+        session_id=session_id,
+        turn_no=turn_no,
+        user_text=request.user_text,
+        assistant_text=request.assistant_text,
+    )
+    if turn is None:
+        raise HTTPException(status_code=404, detail="Session not found.")
+    return turn
+
+
+@app.get("/v1/sessions")
+def list_sessions():
+    return {"sessions": storage.list_sessions()}
+
+
+@app.get("/v1/sessions/{session_id}")
+def get_session(session_id: str):
+    session = storage.get_session(session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Session not found.")
+    return session
 
 
 @app.post("/v1/live-tokens")
