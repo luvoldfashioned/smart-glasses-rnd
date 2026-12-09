@@ -162,7 +162,10 @@ def test_build_live_system_instruction_switches_first_greeting_and_memory():
     assert "[첫 인사 안내]" in first_instruction
     assert "[이전 대화 기억]" not in first_instruction
 
-    memory_instruction = prompts.build_live_system_instruction(["내일 치과 예약"])
+    memory_instruction = prompts.build_live_system_instruction(
+        ["치과 예약을 오후 3시로 변경", "치과 예약 오후 2시", "치과 예약 오후 2시"]
+    )
     assert "[이전 대화 기억]" in memory_instruction
-    assert "내일 치과 예약" in memory_instruction
+    assert "최근 세션부터 시간 역순" in memory_instruction
+    assert "1. 치과 예약을 오후 3시로 변경\n2. 치과 예약 오후 2시\n3. 치과 예약 오후 2시" in memory_instruction
     assert "[첫 인사 안내]" not in memory_instruction

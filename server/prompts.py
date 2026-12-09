@@ -36,11 +36,15 @@ FIRST_MEETING_GREETING_INSTRUCTION = (
 def build_live_system_instruction(summaries: list[str]) -> str:
     if not summaries:
         return f"{LIVE_COMPANION_SYSTEM_PROMPT}\n\n{FIRST_MEETING_GREETING_INSTRUCTION}"
-    memory_lines = "\n".join(f"- {item}" for item in summaries)
+    memory_lines = "\n".join(
+        f"{index}. {item}" for index, item in enumerate(summaries, start=1)
+    )
     return (
         f"{LIVE_COMPANION_SYSTEM_PROMPT}\n\n"
-        f"[이전 대화 기억]\n{memory_lines}\n"
-        "위 내용은 어르신이 이전 대화에서 말씀하신 사실입니다. 자연스럽게 이어가되 기억에 없는 내용은 지어내지 마세요."
+        f"[이전 대화 기억]\n최근 세션부터 시간 역순입니다.\n{memory_lines}\n"
+        "같은 예약에 명시적인 변경이 있으면 가장 최근에 확인된 값으로 답하세요. "
+        "예전 시간이 여러 번 나와도 변경 전 값입니다. 단순 질문은 변경으로 해석하지 마세요. "
+        "어느 예약인지 또는 변경값이 불분명하면 짧게 되물으세요."
     )
 
 
