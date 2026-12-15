@@ -21,6 +21,19 @@ load_dotenv()
 
 SUMMARY_MODEL = "gemini-3.5-flash-lite"
 LIVE_VOICE_NAME = "Sulafat"
+END_CONVERSATION_TOOL = types.Tool(
+    function_declarations=[
+        types.FunctionDeclaration(
+            name="end_conversation",
+            description=(
+                "어르신이 대화를 그만두고 싶어하거나 식사·외출·휴식·방문자 등으로 "
+                "대화를 마칠 의사를 분명히 밝혔을 때 호출합니다. "
+                "호출과 함께 따뜻한 작별 인사를 한 문장 말해 주세요."
+            ),
+            behavior=types.Behavior.NON_BLOCKING,
+        )
+    ]
+)
 
 app = FastAPI(title="Smart Glasses Companion API")
 
@@ -160,6 +173,7 @@ def create_live_token(response: Response, manual_activity: bool = False):
                                 ),
                             ),
                             system_instruction=system_instruction,
+                            tools=[END_CONVERSATION_TOOL],
                             input_audio_transcription=types.AudioTranscriptionConfig(
                                 language_codes=["ko-KR"],
                             ),

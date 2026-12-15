@@ -252,6 +252,7 @@ internal suspend fun Context.runVoiceTurnInSession(
     existingOutputDevice: AudioDeviceInfo? = null,
     autoFinishQuestion: Boolean = false,
     onTurnRecorded: (suspend (String, String) -> Unit)? = null,
+    onEndRequested: () -> Unit = {},
 ): String = coroutineScope {
     val manageBluetooth = existingOutputDevice == null
     var saveTurnJob: Job? = null
@@ -324,7 +325,7 @@ internal suspend fun Context.runVoiceTurnInSession(
         Log.i("SsudamLive", "input sentMs=${sentBytes / 32} peak=$peak heardSpeech=$heardSpeech silence=${silenceMs}ms")
         onStatus("답변 기다리는 중...")
         onRoute("W610 입력 ${sentBytes / 32}ms · 최대 신호 $peak/32768")
-        val reply = streamLiveReply(messages, outputDevice) { route ->
+        val reply = streamLiveReply(messages, outputDevice, socket = socket) { route ->
             onStatus("답변 재생 중...")
             val playStartAt = SystemClock.elapsedRealtime()
             val finishMs = finishSentAt - speechEndAt
@@ -350,6 +351,7 @@ internal suspend fun Context.runVoiceTurnInSession(
                 onTurnRecorded(reply.userText, reply.assistantText)
             }
         }
+        if (reply.endRequested) onEndRequested()
         "한 턴 완료 · 마이크 해제"
     } finally {
         withContext(NonCancellable) {

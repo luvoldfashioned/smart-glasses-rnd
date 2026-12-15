@@ -83,6 +83,7 @@ internal class ScoVoiceTransport(
         onTurnRecorded: suspend (String, String) -> Unit,
     ): TurnOutcome {
         var lastUserText = ""
+        var toolEndRequested = false
         context.runVoiceTurnInSession(
             socket = socket,
             messages = messages,
@@ -96,8 +97,13 @@ internal class ScoVoiceTransport(
                 lastUserText = userText
                 onTurnRecorded(userText, assistantText)
             },
+            onEndRequested = { toolEndRequested = true },
         )
-        return if (isExitUtterance(lastUserText)) TurnOutcome.END_BY_VOICE else TurnOutcome.CONTINUE
+        return if (toolEndRequested || isExitUtterance(lastUserText)) {
+            TurnOutcome.END_BY_VOICE
+        } else {
+            TurnOutcome.CONTINUE
+        }
     }
 
     override fun release() {
@@ -233,7 +239,7 @@ internal class BleVoiceTransport(
                 "earlyStop=$earlyFinishSent silenceMs=$silenceMs",
         )
         onStatus("답변 기다리는 중...")
-        val reply = streamLiveReply(messages, outputDevice) { route ->
+        val reply = streamLiveReply(messages, outputDevice, socket = socket) { route ->
             val playbackAt = SystemClock.elapsedRealtime()
             Log.i(
                 "W610Ble",
@@ -256,8 +262,8 @@ internal class BleVoiceTransport(
                 onTurnRecorded(reply.userText, reply.assistantText)
             }
         }
-        if (isExitUtterance(reply.userText)) {
-            Log.i("W610Ble", "BLE session ended by voice command")
+        if (reply.endRequested || isExitUtterance(reply.userText)) {
+            Log.i("W610Ble", "BLE session ended by voice (tool=${reply.endRequested})")
             TurnOutcome.END_BY_VOICE
         } else {
             TurnOutcome.CONTINUE

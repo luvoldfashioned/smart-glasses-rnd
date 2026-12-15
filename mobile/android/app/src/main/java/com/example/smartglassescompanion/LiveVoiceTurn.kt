@@ -27,6 +27,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.WebSocket
+import org.json.JSONArray
 import org.json.JSONObject
 
 internal fun AudioDeviceInfo?.isW610Audio(): Boolean =
@@ -78,6 +79,7 @@ internal suspend fun WebSocket.finishQuestionAudio(addTrailingSilence: Boolean) 
 internal data class LiveTranscript(
     val userText: String,
     val assistantText: String,
+    val endRequested: Boolean = false,
 )
 
 private suspend fun writePcm(track: AudioTrack, data: ByteArray): Int {
@@ -95,6 +97,7 @@ private suspend fun writePcm(track: AudioTrack, data: ByteArray): Int {
 internal suspend fun streamLiveReply(
     messages: ReceiveChannel<JSONObject>,
     device: AudioDeviceInfo,
+    socket: WebSocket? = null,
     onPlaybackStart: (AudioDeviceInfo) -> Unit = {},
 ): LiveTranscript = withContext(Dispatchers.IO) {
     val sampleRate = 24_000
@@ -137,6 +140,7 @@ internal suspend fun streamLiveReply(
     var totalAudioBytes = 0
     var totalWrittenBytes = 0
     var started = false
+    var endRequested = false
 
     suspend fun startTrackPlayback(initialPcm: ByteArray) {
         track.setVolume(0f)
@@ -166,6 +170,32 @@ internal suspend fun streamLiveReply(
             val message = received.getOrNull()
                 ?: error("음성 답변이 오기 전에 Gemini 연결이 닫혔습니다")
             check(!message.has("error")) { "Gemini가 음성 요청을 처리하지 못했습니다" }
+            message.optJSONObject("toolCall")?.optJSONArray("functionCalls")?.let { calls ->
+                val responses = JSONArray()
+                for (i in 0 until calls.length()) {
+                    val call = calls.optJSONObject(i) ?: continue
+                    val name = call.optString("name")
+                    val id = call.optString("id")
+                    if (name == "end_conversation") {
+                        endRequested = true
+                        android.util.Log.i("SsudamLive", "Gemini requested end_conversation tool")
+                    }
+                    responses.put(
+                        JSONObject()
+                            .put("id", id)
+                            .put("name", name)
+                            .put("response", JSONObject().put("ok", true))
+                            .put("scheduling", "SILENT"),
+                    )
+                }
+                if (responses.length() > 0) {
+                    socket?.send(
+                        JSONObject()
+                            .put("toolResponse", JSONObject().put("functionResponses", responses))
+                            .toString(),
+                    )
+                }
+            }
             val content = message.optJSONObject("serverContent") ?: continue
             if (content.optBoolean("interrupted")) {
                 android.util.Log.i("SsudamLive", "Gemini reported reply interruption")
@@ -201,23 +231,26 @@ internal suspend fun streamLiveReply(
             }
 
             if (content.optBoolean("turnComplete")) {
-                check(totalAudioBytes > 0) { "Gemini가 대화를 끝냈지만 음성 답변이 없습니다" }
-                if (!started) {
-                    startTrackPlayback(pendingAudio.toByteArray())
-                    pendingAudio.reset()
-                }
-                totalWrittenBytes += writePcm(track, trailingSilence)
-                val totalFrames = totalWrittenBytes / 2
-                check(withTimeoutOrNull(15_000) {
-                    while (track.playbackHeadPosition < totalFrames) {
-                        check(isExpectedRoute(track.routedDevice)) { "W610 재생 연결이 끊겼습니다" }
-                        delay(20)
+                check(totalAudioBytes > 0 || endRequested) { "Gemini가 대화를 끝냈지만 음성 답변이 없습니다" }
+                if (totalAudioBytes > 0) {
+                    if (!started) {
+                        startTrackPlayback(pendingAudio.toByteArray())
+                        pendingAudio.reset()
                     }
-                    true
-                } == true) { "답변 재생 시간이 초과됐습니다" }
+                    totalWrittenBytes += writePcm(track, trailingSilence)
+                    val totalFrames = totalWrittenBytes / 2
+                    check(withTimeoutOrNull(15_000) {
+                        while (track.playbackHeadPosition < totalFrames) {
+                            check(isExpectedRoute(track.routedDevice)) { "W610 재생 연결이 끊겼습니다" }
+                            delay(20)
+                        }
+                        true
+                    } == true) { "답변 재생 시간이 초과됐습니다" }
+                }
                 return@withContext LiveTranscript(
                     userText = userTranscript.toString().trim(),
                     assistantText = assistantTranscript.toString().trim(),
+                    endRequested = endRequested,
                 )
             }
         }
