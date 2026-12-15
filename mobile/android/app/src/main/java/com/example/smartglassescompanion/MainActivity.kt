@@ -12,30 +12,51 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -43,7 +64,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.io.File
@@ -157,6 +183,16 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.light(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT,
+            ),
+            navigationBarStyle = SystemBarStyle.light(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT,
+            ),
+        )
         volumeControlStream = AudioManager.STREAM_VOICE_CALL
         setContent {
             val microphone = Manifest.permission.RECORD_AUDIO
@@ -194,7 +230,14 @@ class MainActivity : ComponentActivity() {
             val useServiceDisplay = sessionState.active || (showServiceState && sessionState.status.isNotEmpty())
             val displayRoute = if (useServiceDisplay && sessionState.route.isNotEmpty()) sessionState.route else routeInfo
             val displayLiveStatus = if (useServiceDisplay) sessionState.status else liveStatus
-            val displayTranscript = if (useServiceDisplay) sessionState.transcript else transcriptStatus
+            val displayTranscript = if (useServiceDisplay) {
+                listOf(sessionState.transcript, sessionState.liveTranscript)
+                    .filter { it.isNotEmpty() }
+                    .joinToString("\n\n")
+            } else {
+                transcriptStatus
+            }
+            val displayLiveSpeech = if (useServiceDisplay) sessionState.liveAssistantSpeech else ""
 
             DisposableEffect(isListeningTouch) {
                 if (!isListeningTouch) return@DisposableEffect onDispose {}
@@ -210,6 +253,7 @@ class MainActivity : ComponentActivity() {
             val outputFile = File(cacheDir, "test_record.m4a")
             var observeBle by remember { mutableStateOf(false) }
             var bleStatus by remember { mutableStateOf("") }
+            var isGlassesReady by remember { mutableStateOf(false) }
             var observeButtonOnly by remember { mutableStateOf(false) }
             var bleObserver by remember { mutableStateOf<W610BleObserver?>(null) }
             val captureNextBleSample = remember { AtomicBoolean(false) }
@@ -329,7 +373,12 @@ class MainActivity : ComponentActivity() {
                 if (!bleStandbyActive) return@DisposableEffect onDispose {}
                 val observer = W610BleObserver(
                     context = this@MainActivity,
-                    onEvent = { message -> runOnUiThread { bleStatus = message } },
+                    onEvent = { message ->
+                        runOnUiThread {
+                            bleStatus = message
+                            isGlassesReady = bleObserver?.isReady() == true
+                        }
+                    },
                     captureNextSample = captureNextBleSample,
                     onRearButtonPress = {
                         runOnUiThread {
@@ -368,6 +417,7 @@ class MainActivity : ComponentActivity() {
                         CompanionVoiceService.sharedBleObserver = null
                     }
                     bleObserver = null
+                    isGlassesReady = false
                     captureNextBleSample.set(false)
                     observer.release()
                 }
@@ -401,119 +451,426 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            MaterialTheme {
-                Surface(modifier = Modifier.fillMaxSize()) {
-                    if (showHistory) {
-                        SessionHistoryScreen(onClose = { showHistory = false })
+            val canToggleSession = !scoProbeRunning && !sessionState.starting && !sessionState.stopping &&
+                (sessionState.active || (!isCheckingLive && !isRecording && !isPlaying && !isStreaming && finishQuestion == null))
+            val onToggleVoiceSession: () -> Unit = {
+                if (sessionState.active) {
+                    startService(
+                        Intent(this@MainActivity, CompanionVoiceService::class.java)
+                            .setAction(CompanionVoiceService.ACTION_STOP)
+                    )
+                } else if (checkSelfPermission(microphone) != PackageManager.PERMISSION_GRANTED) {
+                    requestMicrophone.launch(microphone)
+                } else if (
+                    transportMode == VoiceTransportMode.BLE &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    showServiceState = true
+                    requestBluetoothForSession.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                } else {
+                    showServiceState = true
+                    if (
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        requestNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
                     } else {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .safeDrawingPadding()
-                                .verticalScroll(rememberScrollState())
-                                .padding(20.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(16.dp),
-                        ) {
-                            Text(
-                                text = "쓰담 말벗",
-                                fontSize = 28.sp,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            OutlinedCard(modifier = Modifier.fillMaxWidth()) {
-                                Text(
-                                    text = displayLiveStatus.ifEmpty { status },
-                                    fontSize = 20.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier.padding(20.dp),
-                                )
-                            }
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                Button(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(68.dp),
-                                    enabled = !scoProbeRunning && !sessionState.starting && !sessionState.stopping &&
-                                        (sessionState.active || (!isCheckingLive && !isRecording && !isPlaying && !isStreaming && finishQuestion == null)),
-                                    onClick = {
-                                        if (sessionState.active) {
-                                            startService(
-                                                Intent(this@MainActivity, CompanionVoiceService::class.java)
-                                                    .setAction(CompanionVoiceService.ACTION_STOP)
-                                            )
-                                        } else if (checkSelfPermission(microphone) != PackageManager.PERMISSION_GRANTED) {
-                                            requestMicrophone.launch(microphone)
-                                        } else if (
-                                            transportMode == VoiceTransportMode.BLE &&
-                                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                                            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
-                                        ) {
-                                            showServiceState = true
-                                            requestBluetoothForSession.launch(Manifest.permission.BLUETOOTH_CONNECT)
-                                        } else {
-                                            showServiceState = true
-                                            if (
-                                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                                            ) {
-                                                requestNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                            } else {
-                                                startVoiceService(true)
-                                            }
-                                        }
+                        startVoiceService(true)
+                    }
+                }
+            }
+
+            var tapBounceTrigger by remember { mutableIntStateOf(0) }
+            var sheetDetent by remember { mutableStateOf(TranscriptSheetDetent.HALF) }
+            LaunchedEffect(displayTranscript.isNotEmpty()) {
+                if (displayTranscript.isNotEmpty()) sheetDetent = TranscriptSheetDetent.HALF
+            }
+            LaunchedEffect(showDevTools) {
+                if (showDevTools && sheetDetent == TranscriptSheetDetent.PEEK) {
+                    sheetDetent = TranscriptSheetDetent.HALF
+                }
+            }
+            val sproutMood = resolveSproutMood(
+                active = sessionState.active,
+                starting = sessionState.starting,
+                stopping = sessionState.stopping,
+                statusText = displayLiveStatus,
+            )
+
+            SsudamTheme {
+                if (showHistory) {
+                    Surface(modifier = Modifier.fillMaxSize(), color = SsudamColors.PaperBg) {
+                        SessionHistoryScreen(onClose = { showHistory = false })
+                    }
+                } else {
+                    val hasSheet = displayTranscript.isNotEmpty() || showDevTools
+                    val activeDetent = if (hasSheet) sheetDetent else null
+                    val stageLayout = resolveStageLayout(activeDetent)
+                    val sheetFloatSpec = spring<Float>(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow,
+                    )
+                    val animatedTableRatio by animateFloatAsState(
+                        targetValue = stageLayout.tableTopRatio,
+                        animationSpec = sheetFloatSpec,
+                        label = "layoutTableRatio",
+                    )
+                    val animatedSproutScale by animateFloatAsState(
+                        targetValue = stageLayout.sproutScale,
+                        animationSpec = sheetFloatSpec,
+                        label = "layoutSproutScale",
+                    )
+                    val animatedBubbleAlpha by animateFloatAsState(
+                        targetValue = stageLayout.bubbleAlpha,
+                        animationSpec = sheetFloatSpec,
+                        label = "layoutBubbleAlpha",
+                    )
+                    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                        val uDp = minOf(maxWidth, maxHeight * STAGE_UNIT_HEIGHT_CAP)
+                        val tableTopDp = maxHeight * animatedTableRatio
+                        val leafTopDp = tableTopDp + uDp * POT_BOTTOM_OFFSET_FACTOR -
+                            uDp * SPROUT_HEIGHT_FACTOR * animatedSproutScale
+                        val targetFeedHeight = when (sheetDetent) {
+                            TranscriptSheetDetent.PEEK -> 0.dp
+                            TranscriptSheetDetent.HALF -> (maxHeight * 0.27f).coerceIn(160.dp, 240.dp)
+                            TranscriptSheetDetent.FULL -> (maxHeight * 0.54f).coerceIn(320.dp, 500.dp)
+                        }
+                        val animatedFeedHeight by animateDpAsState(
+                            targetValue = targetFeedHeight,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow,
+                            ),
+                            label = "sheetFeedHeight",
+                        )
+
+                        SsudamSproutBackdrop(
+                            mood = sproutMood,
+                            sheetDetent = activeDetent,
+                            tapBounceTrigger = tapBounceTrigger,
+                        )
+                        if (activeDetent != TranscriptSheetDetent.FULL) {
+                            val potTapInteraction = remember { MutableInteractionSource() }
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = (tableTopDp - uDp * 0.45f).coerceAtLeast(150.dp))
+                                    .size(width = uDp * 0.42f, height = uDp * 0.54f)
+                                    .clickable(
+                                        interactionSource = potTapInteraction,
+                                        indication = null,
+                                        enabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && canToggleSession,
+                                    ) {
+                                        tapBounceTrigger += 1
+                                        onToggleVoiceSession()
                                     },
-                                ) {
-                                    Text(
-                                        text = when {
-                                            sessionState.starting -> "연결 중…"
-                                            sessionState.stopping -> "대화 종료 중…"
-                                            sessionState.active -> "대화 종료"
-                                            else -> "대화 시작"
-                                        },
-                                        fontSize = 22.sp,
-                                        fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        if (animatedBubbleAlpha > 0.02f) {
+                            SsudamSpeechBubble(
+                                mood = sproutMood,
+                                statusHint = displayLiveStatus.ifEmpty { status },
+                                liveSpeech = displayLiveSpeech,
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(
+                                        top = 98.dp,
+                                        bottom = (maxHeight - leafTopDp + 12.dp).coerceAtLeast(120.dp),
+                                        start = 24.dp,
+                                        end = 24.dp,
                                     )
-                                }
-                            }
-                            OutlinedButton(
+                                    .graphicsLayer { alpha = animatedBubbleAlpha },
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.fillMaxSize(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(56.dp),
-                                enabled = !sessionState.active && !sessionState.starting && !sessionState.stopping,
-                                onClick = { showHistory = true },
+                                    .statusBarsPadding()
+                                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text("지난 대화 다시 보기", fontSize = 18.sp)
+                                Text(
+                                    text = "쓰담",
+                                    fontSize = 26.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SsudamColors.SagePrimary,
+                                )
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    val badgeDotColor = when {
+                                        sessionState.active -> SsudamColors.Terracotta
+                                        isGlassesReady -> SsudamColors.SagePrimary
+                                        else -> SsudamColors.TextSecondary
+                                    }
+                                    val badgeText = when {
+                                        sessionState.active -> "대화 중"
+                                        isGlassesReady -> "안경 연결됨"
+                                        else -> "안경 확인"
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = Color(0xECF4F8F6),
+                                        border = BorderStroke(1.dp, SsudamColors.CardBorder),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(8.dp)
+                                                    .clip(CircleShape)
+                                                    .background(badgeDotColor)
+                                            )
+                                            Text(
+                                                text = badgeText,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = SsudamColors.TextPrimary,
+                                            )
+                                        }
+                                    }
+                                    val historyEnabled = !sessionState.active && !sessionState.starting && !sessionState.stopping
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = if (historyEnabled) Color(0xF2FFFFFF) else Color(0x99FFFFFF),
+                                        border = BorderStroke(1.dp, SsudamColors.CardBorder),
+                                        modifier = Modifier.clickable(enabled = historyEnabled) {
+                                            showHistory = true
+                                        },
+                                    ) {
+                                        Text(
+                                            text = "지난 대화",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (historyEnabled) SsudamColors.SagePrimary else SsudamColors.TextSecondary,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        )
+                                    }
+                                }
                             }
-                            if (displayTranscript.isNotEmpty()) {
-                                OutlinedCard(modifier = Modifier.fillMaxWidth()) {
-                                    Text(
-                                        text = displayTranscript,
-                                        fontSize = 18.sp,
-                                        lineHeight = 26.sp,
+                            Spacer(modifier = Modifier.weight(1f))
+                            val primaryCta: @Composable () -> Unit = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                    Button(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .heightIn(max = 260.dp)
-                                            .verticalScroll(rememberScrollState())
-                                            .padding(16.dp),
-                                    )
+                                            .height(if (hasSheet) 58.dp else 64.dp),
+                                        shape = RoundedCornerShape(if (hasSheet) 18.dp else 20.dp),
+                                        enabled = canToggleSession,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = if (sessionState.active) {
+                                                SsudamColors.Terracotta
+                                            } else {
+                                                SsudamColors.SagePrimary
+                                            },
+                                            contentColor = Color.White,
+                                        ),
+                                        onClick = {
+                                            tapBounceTrigger += 1
+                                            onToggleVoiceSession()
+                                        },
+                                    ) {
+                                        Text(
+                                            text = when {
+                                                sessionState.starting -> "연결 중…"
+                                                sessionState.stopping -> "대화 종료 중…"
+                                                sessionState.active -> "대화 종료"
+                                                else -> "대화 시작"
+                                            },
+                                            fontSize = 21.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
                                 }
                             }
-                            if (BuildConfig.DEBUG) {
-                                TextButton(onClick = { showDevTools = !showDevTools }) {
-                                    Text(
-                                        text = if (showDevTools) "개발자 점검 도구 접기" else "개발자 점검 도구 펼치기",
-                                        fontSize = 14.sp,
-                                    )
-                                }
-                                if (showDevTools) {
-                                    OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+                            if (hasSheet) {
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                                    color = SsudamColors.PaperBg,
+                                    shadowElevation = 12.dp,
+                                ) {
+                                    val isPeek = sheetDetent == TranscriptSheetDetent.PEEK
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .navigationBarsPadding()
+                                            .padding(horizontal = 20.dp, vertical = if (isPeek) 10.dp else 12.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(if (isPeek) 8.dp else 10.dp),
+                                    ) {
                                         Column(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(16.dp),
+                                                .pointerInput(sheetDetent) {
+                                                    var totalDrag = 0f
+                                                    detectVerticalDragGestures(
+                                                        onDragStart = { totalDrag = 0f },
+                                                        onVerticalDrag = { _, dragAmount -> totalDrag += dragAmount },
+                                                        onDragEnd = {
+                                                            if (totalDrag < -36f) {
+                                                                sheetDetent = when (sheetDetent) {
+                                                                    TranscriptSheetDetent.PEEK -> TranscriptSheetDetent.HALF
+                                                                    TranscriptSheetDetent.HALF -> TranscriptSheetDetent.FULL
+                                                                    TranscriptSheetDetent.FULL -> TranscriptSheetDetent.FULL
+                                                                }
+                                                            } else if (totalDrag > 36f) {
+                                                                sheetDetent = when (sheetDetent) {
+                                                                    TranscriptSheetDetent.FULL -> TranscriptSheetDetent.HALF
+                                                                    TranscriptSheetDetent.HALF -> TranscriptSheetDetent.PEEK
+                                                                    TranscriptSheetDetent.PEEK -> TranscriptSheetDetent.PEEK
+                                                                }
+                                                            }
+                                                        },
+                                                    )
+                                                },
                                             horizontalAlignment = Alignment.CenterHorizontally,
-                                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
                                         ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(36.dp)
+                                                    .height(4.dp)
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(Color(0xFFD5CFC3))
+                                            )
+                                            @Composable
+                                            fun DetentChip(label: String, target: TranscriptSheetDetent) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(50),
+                                                    color = SsudamColors.WallWarm,
+                                                    border = BorderStroke(1.dp, SsudamColors.CardBorder),
+                                                    modifier = Modifier.clickable { sheetDetent = target },
+                                                ) {
+                                                    Text(
+                                                        text = label,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = SsudamColors.TextSecondary,
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                                    )
+                                                }
+                                            }
+                                            if (isPeek) {
+                                                val latest = latestTranscriptLine(displayTranscript)
+                                                val previewText = when {
+                                                    latest == null -> "쓰담 대화"
+                                                    latest.first == ChatSpeaker.USER -> "나 · ${latest.second}"
+                                                    else -> latest.second
+                                                }
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clickable { sheetDetent = TranscriptSheetDetent.HALF },
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.weight(1f),
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                    ) {
+                                                        SsudamAvatarBadge(size = 28.dp)
+                                                        Text(
+                                                            text = previewText,
+                                                            fontSize = 14.sp,
+                                                            fontWeight = FontWeight.Medium,
+                                                            color = SsudamColors.TextPrimary,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                    }
+                                                    DetentChip("펼치기", TranscriptSheetDetent.HALF)
+                                                }
+                                            } else {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    Row(
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                    ) {
+                                                        SsudamAvatarBadge(size = 28.dp)
+                                                        Column {
+                                                            Text(
+                                                                text = "쓰담 대화",
+                                                                fontSize = 14.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = SsudamColors.TextPrimary,
+                                                            )
+                                                            if (sessionState.active || sheetDetent == TranscriptSheetDetent.FULL) {
+                                                                Text(
+                                                                    text = moodSummaryLabel(
+                                                                        mood = sproutMood,
+                                                                        statusHint = displayLiveStatus.ifEmpty { status },
+                                                                    ),
+                                                                    fontSize = 12.sp,
+                                                                    fontWeight = FontWeight.Medium,
+                                                                    color = SsudamColors.SagePrimary,
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                        when (sheetDetent) {
+                                                            TranscriptSheetDetent.HALF -> {
+                                                                DetentChip("접기", TranscriptSheetDetent.PEEK)
+                                                                DetentChip("크게", TranscriptSheetDetent.FULL)
+                                                            }
+                                                            TranscriptSheetDetent.FULL -> {
+                                                                DetentChip("절반", TranscriptSheetDetent.HALF)
+                                                                DetentChip("접기", TranscriptSheetDetent.PEEK)
+                                                            }
+                                                            TranscriptSheetDetent.PEEK -> Unit
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if (displayTranscript.isNotEmpty() && animatedFeedHeight >= 20.dp) {
+                                            LiveTranscriptFeed(
+                                                transcript = displayTranscript,
+                                                feedHeight = animatedFeedHeight,
+                                                isStreaming = useServiceDisplay && sessionState.liveTranscript.isNotEmpty(),
+                                            )
+                                        }
+                                        primaryCta()
+                                        if (BuildConfig.DEBUG) {
+                                            TextButton(onClick = { showDevTools = !showDevTools }) {
+                                                Text(
+                                                    text = if (showDevTools) "개발자 점검 도구 접기 ▴" else "개발자 점검 도구 ▾",
+                                                    fontSize = 13.sp,
+                                                    color = SsudamColors.TextSecondary,
+                                                )
+                                            }
+                                            if (showDevTools) {
+                                                Surface(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    shape = RoundedCornerShape(18.dp),
+                                                    color = SsudamColors.CardSurface,
+                                                    border = BorderStroke(1.dp, SsudamColors.CardBorder),
+                                                ) {
+                                                    Column(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .heightIn(max = 240.dp)
+                                                            .verticalScroll(rememberScrollState())
+                                                            .padding(16.dp),
+                                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                                    ) {
                                             Text(displayRoute, fontSize = 14.sp)
                                             OutlinedButton(
                                                 enabled = !sessionState.active && !sessionState.starting && !sessionState.stopping,
@@ -791,6 +1148,35 @@ class MainActivity : ComponentActivity() {
                                                 Text("SCO 상태 비교 시작")
                                             }
                                             if (scoProbeStatus.isNotEmpty()) Text(scoProbeStatus, fontSize = 14.sp)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .navigationBarsPadding()
+                                        .padding(horizontal = 20.dp, vertical = 18.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Text(
+                                        text = "안경 뒤 버튼을 눌러도 대화가 시작돼요",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = Color(0xFF6B5B47),
+                                    )
+                                    primaryCta()
+                                    if (BuildConfig.DEBUG) {
+                                        TextButton(onClick = { showDevTools = !showDevTools }) {
+                                            Text(
+                                                text = "개발자 점검 도구 ▾",
+                                                fontSize = 13.sp,
+                                                color = SsudamColors.TextSecondary,
+                                            )
                                         }
                                     }
                                 }
