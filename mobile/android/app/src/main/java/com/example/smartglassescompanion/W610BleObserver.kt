@@ -87,6 +87,14 @@ internal class W610BleObserver(
     }
 
     @Synchronized
+    fun finishLiveCaptureEarly(): Boolean {
+        if (liveCapture == null || audioSample == null) return false
+        Log.i(TAG, "BLE capture early-finish by silence")
+        finishSampleCapture()
+        return true
+    }
+
+    @Synchronized
     fun finishSampleCapture() {
         val captured = audioSample ?: return onEvent("진행 중인 BLE 캡처가 없습니다")
         audioSample = null
@@ -628,6 +636,7 @@ internal class W610BleObserver(
             return
         }
         Log.i(TAG, "Assistant start signal")
+        val fromAppRequest = microphoneRequestPending
         microphoneRequestPending = false
         idleCheck?.cancel(false)
         idleCheck = null
@@ -636,8 +645,8 @@ internal class W610BleObserver(
         val keepDiagnosticSample = captureNextSample.getAndSet(false)
         audioSample = if (keepDiagnosticSample || liveCapture != null) ByteArrayOutputStream() else null
         if (audioSample != null) startRealtimeDecode()
-        onEvent("음성 비서 시작 신호 감지")
-        onRearButtonPress()
+        onEvent(if (fromAppRequest) "BLE 수음 시작됨" else "음성 비서 시작 신호 감지")
+        if (!fromAppRequest) onRearButtonPress()
     }
 
     private companion object {

@@ -204,6 +204,7 @@ class MainActivity : ComponentActivity() {
             var streamBleLiveInput by remember { mutableStateOf(true) }
             var scoProbeRunning by remember { mutableStateOf(false) }
             var scoProbeStatus by remember { mutableStateOf("") }
+            var bleLiveJob by remember { mutableStateOf<Job?>(null) }
             val startBleLiveTest: (Int) -> Unit = startTest@{ turnCount ->
                 val observer = bleObserver ?: return@startTest
                 val saveInput = saveNextBleLiveInput
@@ -213,7 +214,7 @@ class MainActivity : ComponentActivity() {
                 transcriptStatus = ""
                 isCheckingLive = true
                 bleStatus = "Gemini Live 연결 중"
-                scope.launch {
+                bleLiveJob = scope.launch {
                     try {
                         bleStatus = runBleLiveTest(
                             observer = observer,
@@ -229,9 +230,12 @@ class MainActivity : ComponentActivity() {
                                 }
                             },
                         )
+                    } catch (_: CancellationException) {
+                        bleStatus = "뒤 버튼으로 BLE 대화를 중단했어요"
                     } catch (error: IllegalStateException) {
                         bleStatus = error.message ?: "BLE 말벗 시험 실패"
                     } finally {
+                        bleLiveJob = null
                         isCheckingLive = false
                     }
                 }
@@ -310,6 +314,11 @@ class MainActivity : ComponentActivity() {
                     captureNextSample = captureNextBleSample,
                     onRearButtonPress = {
                         runOnUiThread {
+                            if (bleLiveJob?.isActive == true) {
+                                android.util.Log.i("W610Ble", "BLE Live stopped by rear button")
+                                bleLiveJob?.cancel()
+                                return@runOnUiThread
+                            }
                             val state = CompanionVoiceService.uiState.value
                             val focused = hasWindowFocus()
                             android.util.Log.i("W610Ble", "Voice state: focused=$focused active=${state.active} starting=${state.starting} stopping=${state.stopping}")

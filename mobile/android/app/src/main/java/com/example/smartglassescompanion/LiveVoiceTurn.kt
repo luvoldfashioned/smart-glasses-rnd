@@ -332,6 +332,10 @@ internal suspend fun Context.runBleLiveTest(
         var firstPcmAt = 0L
         var firstSendAt = 0L
         var sentBytes = 0
+        var heardSpeech = false
+        var consecutiveSpeechMs = 0
+        var silenceMs = 0
+        var earlyFinishSent = false
         fun sendPcm(pcm: BlePcm) {
             if (firstSendAt == 0L) {
                 check(socket.send("""{"realtimeInput":{"activityStart":{}}}""")) { "BLE 발화 시작을 보내지 못했습니다" }
@@ -355,7 +359,20 @@ internal suspend fun Context.runBleLiveTest(
             }
             for (frame in frames) {
                 if (firstPcmAt == 0L) firstPcmAt = SystemClock.elapsedRealtime()
-                if (streamInput) sendPcm(frame)
+                if (streamInput) {
+                    sendPcm(frame)
+                    val frameMs = (frame.bytes.size * 1_000) / (frame.sampleRate * 2)
+                    val loud = pcmHasSustainedLevel(frame.bytes, frame.bytes.size)
+                    if (!heardSpeech) {
+                        consecutiveSpeechMs = if (loud) consecutiveSpeechMs + frameMs else 0
+                        if (consecutiveSpeechMs >= 80) heardSpeech = true
+                    } else {
+                        silenceMs = if (loud) 0 else silenceMs + frameMs
+                        if (!earlyFinishSent && silenceMs >= 2_500) {
+                            earlyFinishSent = observer.finishLiveCaptureEarly()
+                        }
+                    }
+                }
             }
             recording.await()
         }
@@ -372,7 +389,8 @@ internal suspend fun Context.runBleLiveTest(
         val endSentAt = SystemClock.elapsedRealtime()
         android.util.Log.i(
             "W610Ble", "BLE Live input sent: turn=$turn mode=$inputMode bytes=$sentBytes sampleRate=${input.sampleRate} " +
-                "pcmToFirstSendMs=${firstSendAt - firstPcmAt} captureEndToActivityEndMs=${endSentAt - captureEndedAt}",
+                "pcmToFirstSendMs=${firstSendAt - firstPcmAt} captureEndToActivityEndMs=${endSentAt - captureEndedAt} " +
+                "earlyStop=$earlyFinishSent silenceMs=$silenceMs",
         )
         if (saveInput && turn == 1) {
             try {
