@@ -172,11 +172,25 @@ class MainActivity : ComponentActivity() {
             var showServiceState by remember { mutableStateOf(false) }
             var showHistory by rememberSaveable { mutableStateOf(false) }
             var showDevTools by rememberSaveable { mutableStateOf(false) }
+            var transportMode by rememberSaveable { mutableStateOf(VoiceTransportMode.BLE) }
+            var hasBluetoothPermission by remember {
+                mutableStateOf(
+                    Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                        checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+                )
+            }
             var isListeningTouch by remember { mutableStateOf(false) }
             var touchCount by remember { mutableStateOf(0) }
             var touchStatus by remember { mutableStateOf("") }
             val sessionState by CompanionVoiceService.uiState.collectAsState()
             val scope = rememberCoroutineScope()
+            LaunchedEffect(transportMode) {
+                volumeControlStream = if (transportMode == VoiceTransportMode.BLE) {
+                    AudioManager.STREAM_MUSIC
+                } else {
+                    AudioManager.STREAM_VOICE_CALL
+                }
+            }
             val useServiceDisplay = sessionState.active || (showServiceState && sessionState.status.isNotEmpty())
             val displayRoute = if (useServiceDisplay && sessionState.route.isNotEmpty()) sessionState.route else routeInfo
             val displayLiveStatus = if (useServiceDisplay) sessionState.status else liveStatus
@@ -292,6 +306,7 @@ class MainActivity : ComponentActivity() {
             val requestBluetoothConnect = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestPermission()
             ) { granted ->
+                if (granted) hasBluetoothPermission = true
                 observeBle = granted
                 if (!granted) bleStatus = "블루투스 권한을 허용해 주세요"
             }
@@ -300,14 +315,18 @@ class MainActivity : ComponentActivity() {
                 val intent = Intent(this@MainActivity, CompanionVoiceService::class.java)
                     .setAction(CompanionVoiceService.ACTION_START)
                     .putExtra(CompanionVoiceService.EXTRA_PLAY_START_CHIME, playStartChime)
+                    .putExtra(CompanionVoiceService.EXTRA_TRANSPORT_MODE, transportMode.name)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     startForegroundService(intent)
                 } else {
                     startService(intent)
                 }
             }
-            DisposableEffect(showDevTools, observeBle) {
-                if (!showDevTools || !observeBle) return@DisposableEffect onDispose {}
+            val bleStandbyActive =
+                (transportMode == VoiceTransportMode.BLE && hasBluetoothPermission) ||
+                    (showDevTools && observeBle)
+            DisposableEffect(bleStandbyActive) {
+                if (!bleStandbyActive) return@DisposableEffect onDispose {}
                 val observer = W610BleObserver(
                     context = this@MainActivity,
                     onEvent = { message -> runOnUiThread { bleStatus = message } },
@@ -323,7 +342,7 @@ class MainActivity : ComponentActivity() {
                             val state = CompanionVoiceService.uiState.value
                             val focused = hasWindowFocus()
                             android.util.Log.i("W610Ble", "Voice state: focused=$focused active=${state.active} starting=${state.starting} stopping=${state.stopping}")
-                            if (!focused || scoProbeRunning || observeButtonOnly || isPlaying) return@runOnUiThread
+                            if ((!state.active && !focused) || scoProbeRunning || observeButtonOnly || isPlaying) return@runOnUiThread
                             if (state.starting || state.stopping) return@runOnUiThread
                             if (state.active) {
                                 android.util.Log.i("W610Ble", "Voice stop requested")
@@ -332,6 +351,9 @@ class MainActivity : ComponentActivity() {
                                         .setAction(CompanionVoiceService.ACTION_STOP)
                                 )
                             } else if (checkSelfPermission(microphone) == PackageManager.PERMISSION_GRANTED) {
+                                if (transportMode == VoiceTransportMode.BLE) {
+                                    bleObserver?.stopMicrophoneStream()
+                                }
                                 showServiceState = true
                                 startVoiceService(false)
                             }
@@ -339,8 +361,12 @@ class MainActivity : ComponentActivity() {
                     },
                 )
                 bleObserver = observer
+                CompanionVoiceService.sharedBleObserver = observer
                 observer.start()
                 onDispose {
+                    if (CompanionVoiceService.sharedBleObserver === observer) {
+                        CompanionVoiceService.sharedBleObserver = null
+                    }
                     bleObserver = null
                     captureNextBleSample.set(false)
                     observer.release()
@@ -356,6 +382,23 @@ class MainActivity : ComponentActivity() {
                 ActivityResultContracts.RequestPermission()
             ) {
                 startVoiceService(true)
+            }
+            val requestBluetoothForSession = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestPermission()
+            ) { granted ->
+                if (!granted) {
+                    status = "블루투스 권한을 허용해 주세요"
+                } else {
+                    hasBluetoothPermission = true
+                    if (
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        requestNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else {
+                        startVoiceService(true)
+                    }
+                }
             }
 
             MaterialTheme {
@@ -400,6 +443,13 @@ class MainActivity : ComponentActivity() {
                                             )
                                         } else if (checkSelfPermission(microphone) != PackageManager.PERMISSION_GRANTED) {
                                             requestMicrophone.launch(microphone)
+                                        } else if (
+                                            transportMode == VoiceTransportMode.BLE &&
+                                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                                            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+                                        ) {
+                                            showServiceState = true
+                                            requestBluetoothForSession.launch(Manifest.permission.BLUETOOTH_CONNECT)
                                         } else {
                                             showServiceState = true
                                             if (
@@ -465,6 +515,24 @@ class MainActivity : ComponentActivity() {
                                             verticalArrangement = Arrangement.spacedBy(10.dp),
                                         ) {
                                             Text(displayRoute, fontSize = 14.sp)
+                                            OutlinedButton(
+                                                enabled = !sessionState.active && !sessionState.starting && !sessionState.stopping,
+                                                onClick = {
+                                                    transportMode = if (transportMode == VoiceTransportMode.BLE) {
+                                                        VoiceTransportMode.SCO
+                                                    } else {
+                                                        VoiceTransportMode.BLE
+                                                    }
+                                                },
+                                            ) {
+                                                Text(
+                                                    if (transportMode == VoiceTransportMode.BLE) {
+                                                        "대화 오디오 경로 · BLE (탭해 SCO 전환)"
+                                                    } else {
+                                                        "대화 오디오 경로 · SCO (탭해 BLE 전환)"
+                                                    }
+                                                )
+                                            }
                                             Button(
                                                 enabled = !isRecording && !isPlaying && !isStreaming && !sessionState.active && finishQuestion == null,
                                                 onClick = {
@@ -616,7 +684,7 @@ class MainActivity : ComponentActivity() {
                                             }
                                             if (bleStatus.isNotEmpty()) Text(bleStatus, fontSize = 14.sp)
                                             TextButton(
-                                                enabled = observeBle && !scoProbeRunning && !sessionState.active,
+                                                enabled = bleObserver != null && !scoProbeRunning && !sessionState.active,
                                                 onClick = {
                                                     observeButtonOnly = !observeButtonOnly
                                                     android.util.Log.i("W610Ble", "Button observation only: $observeButtonOnly")

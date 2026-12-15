@@ -75,7 +75,7 @@ internal suspend fun withLiveConnection(
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-            Log.w("SsudamLive", "Live socket closing (code=$code)")
+            Log.w("SsudamLive", "Live socket closing (code=$code reason=$reason)")
             webSocket.close(1000, null)
             ready.complete(false)
             messages.close()

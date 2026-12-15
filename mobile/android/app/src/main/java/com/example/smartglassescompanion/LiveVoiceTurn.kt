@@ -107,7 +107,7 @@ internal suspend fun streamLiveReply(
     // 재생 경로를 확인하는 동안 답변의 첫 음절이 지나가지 않도록 앞뒤에 무음을 둔다.
     val leadingSilence = ByteArray(bytesPerSecond * (if (mediaPlayback) 3 else 1) / 4)
     val trailingSilence = ByteArray(bytesPerSecond / 4)
-    val prebufferBytes = bytesPerSecond * 35 / 100
+    val prebufferBytes = bytesPerSecond * (if (mediaPlayback) 50 else 35) / 100
     val minBuffer = AudioTrack.getMinBufferSize(
         sampleRate,
         AudioFormat.CHANNEL_OUT_MONO,
@@ -229,7 +229,12 @@ internal suspend fun streamLiveReply(
     }
 }
 
-internal suspend fun playLiveReply(reply: ByteArray, device: AudioDeviceInfo, onRoute: (AudioDeviceInfo) -> Unit) {
+internal suspend fun playLiveReply(
+    reply: ByteArray,
+    device: AudioDeviceInfo,
+    volume: Float = 1f,
+    onRoute: (AudioDeviceInfo) -> Unit = {},
+) {
     val mediaPlayback = device.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
     val usage = if (mediaPlayback) AudioAttributes.USAGE_MEDIA else AudioAttributes.USAGE_VOICE_COMMUNICATION
     // 재생 경로를 확인하는 동안 답변의 첫 음절이 지나가지 않도록 앞에 무음을 둔다.
@@ -263,7 +268,7 @@ internal suspend fun playLiveReply(reply: ByteArray, device: AudioDeviceInfo, on
             actual
         } ?: error("재생 장치가 W610으로 확인되지 않았습니다")
         onRoute(route)
-        track.setVolume(1f)
+        track.setVolume(volume)
         check(withTimeoutOrNull(22_000) {
             while (track.playbackHeadPosition < audio.size / 2) {
                 check(isExpectedRoute(track.routedDevice)) { "W610 재생 연결이 끊겼습니다" }
@@ -303,7 +308,7 @@ internal suspend fun playReadyChime(device: AudioDeviceInfo) {
     playLiveReply(buildChimePcm(notes, totalMs = 420), device) {}
 }
 
-private fun Context.requireW610MediaOutput(): AudioDeviceInfo {
+internal fun Context.requireW610MediaOutput(): AudioDeviceInfo {
     val audioManager = getSystemService(AudioManager::class.java)
     return audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull {
         it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP &&
@@ -313,7 +318,7 @@ private fun Context.requireW610MediaOutput(): AudioDeviceInfo {
 
 internal suspend fun Context.playW610MediaTest(onRoute: (AudioDeviceInfo) -> Unit) {
     val notes = listOf(523.25 to 0, 659.25 to 180, 783.99 to 360)
-    playLiveReply(buildChimePcm(notes, totalMs = 700), requireW610MediaOutput(), onRoute)
+    playLiveReply(buildChimePcm(notes, totalMs = 700), requireW610MediaOutput(), onRoute = onRoute)
 }
 
 internal suspend fun Context.runBleLiveTest(
@@ -433,4 +438,25 @@ private fun Context.saveBleLiveInput(input: BlePcm) {
 internal suspend fun playEndChime(device: AudioDeviceInfo) {
     val notes = listOf(783.99 to 0, 659.25 to 90, 523.25 to 180)
     playLiveReply(buildChimePcm(notes, totalMs = 520), device) {}
+}
+
+private val END_VOICE_CUES = listOf(
+    R.raw.end_cue_next_time,
+    R.raw.end_cue_call_again,
+    R.raw.end_cue_tell_me,
+)
+private var lastEndCueIndex = -1
+
+internal suspend fun Context.playEndVoiceCue(device: AudioDeviceInfo, noSpeech: Boolean = false) {
+    // 뒤 버튼 종료 시 안경 자체 시작·중지 효과음이 끝난 뒤 첫 음절이 나오도록 앞 무음을 보탠다.
+    val pad = if (noSpeech) ByteArray(0) else ByteArray(24_000 * 2 * 650 / 1_000)
+    val resId = if (noSpeech) {
+        R.raw.end_cue_no_speech
+    } else {
+        val nextIndex = END_VOICE_CUES.indices.filter { it != lastEndCueIndex }.random()
+        lastEndCueIndex = nextIndex
+        END_VOICE_CUES[nextIndex]
+    }
+    val pcm = resources.openRawResource(resId).use { it.readBytes() }
+    playLiveReply(pad + pcm, device, onRoute = {}, volume = 0.7f)
 }

@@ -162,15 +162,20 @@ internal suspend fun Context.runVoiceSession(
     onRoute: (String) -> Unit,
     onTranscript: (String) -> Unit = {},
     playStartChime: Boolean = true,
-): String = withLiveConnection { socket, messages ->
+    transport: VoiceAudioTransport = ScoVoiceTransport(this),
+): String = withLiveConnection(manualActivity = transport.manualActivity) { socket, messages ->
     var outputDevice: AudioDeviceInfo? = null
     var serverSessionId: String? = null
     var recordedTurns = 0
+    var endedNormally = false
+    var endedByNoSpeech = false
+    var skipEndAudio = false
+    var endReason = "연속 대화 종료 · 마이크 해제"
     try {
-        val device = acquireW610CommunicationDevice()
+        val device = transport.prepare()
         outputDevice = device
         serverSessionId = startServerSession()
-        if (playStartChime) playReadyChime(device)
+        if (playStartChime && transport.playSessionChimes) playReadyChime(device)
         playOpeningGreeting(socket, messages, device, onStatus, onTranscript)
         var turn = 1
         while (currentCoroutineContext().isActive) {
@@ -178,34 +183,54 @@ internal suspend fun Context.runVoiceSession(
             val finishTurn = CompletableDeferred<Unit>()
             onTurnReady(finishTurn)
             val currentTurn = turn
-            runVoiceTurnInSession(
+            val outcome = transport.runTurn(
                 socket = socket,
                 messages = messages,
+                outputDevice = device,
                 finishQuestion = finishTurn,
                 onStatus = { status -> onStatus("${turn}턴 · $status") },
                 onRoute = onRoute,
                 onTranscript = onTranscript,
-                existingOutputDevice = device,
-                autoFinishQuestion = true,
                 onTurnRecorded = { userText, assistantText ->
-                    val sid = serverSessionId ?: return@runVoiceTurnInSession
+                    val sid = serverSessionId ?: return@runTurn
                     if (saveServerTurn(sid, currentTurn, userText, assistantText)) {
                         recordedTurns += 1
                     }
                 },
             )
-            turn += 1
-        }
-        "연속 대화 종료 · 마이크 해제"
-    } finally {
-        withContext(NonCancellable) {
-            outputDevice?.let {
-                if (runCatching { playEndChime(it) }.isSuccess) {
-                    // 블루투스 SCO 출력 버퍼에 남은 종료음 여운이 끊기지 않도록 대기한다.
-                    delay(350)
+            when (outcome) {
+                TurnOutcome.CONTINUE -> turn += 1
+                TurnOutcome.END_SILENT -> {
+                    endedNormally = true
+                    endedByNoSpeech = true
+                    endReason = "응답이 없어 대화를 마쳤어요"
+                    break
+                }
+                TurnOutcome.END_BY_VOICE -> {
+                    endedNormally = true
+                    skipEndAudio = true
+                    endReason = "말씀에 따라 대화를 마쳤어요"
+                    break
                 }
             }
-            disableBluetoothMic()
+        }
+        endReason
+    } finally {
+        withContext(NonCancellable) {
+            if (!endedNormally) transport.stopCapture()
+            if (!skipEndAudio) {
+                outputDevice?.let { device ->
+                    if (transport.playSessionChimes) {
+                        if (runCatching { playEndChime(device) }.isSuccess) {
+                            // 블루투스 출력 버퍼에 남은 종료음 여운이 끊기지 않도록 대기한다.
+                            delay(350)
+                        }
+                    } else if (transport.playEndVoiceCue) {
+                        runCatching { playEndVoiceCue(device, noSpeech = endedByNoSpeech) }
+                    }
+                }
+            }
+            transport.release()
             serverSessionId?.let { sid ->
                 if (recordedTurns > 0) {
                     completeServerSession(sid)

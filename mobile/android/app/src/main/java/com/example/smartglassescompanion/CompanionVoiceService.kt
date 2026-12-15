@@ -37,8 +37,12 @@ class CompanionVoiceService : Service() {
         const val ACTION_START = "com.example.smartglassescompanion.action.START_VOICE_SERVICE"
         const val ACTION_STOP = "com.example.smartglassescompanion.action.STOP_VOICE_SERVICE"
         const val EXTRA_PLAY_START_CHIME = "play_start_chime"
+        const val EXTRA_TRANSPORT_MODE = "transport_mode"
         private const val CHANNEL_ID = "ssudam_voice"
         private const val NOTIFICATION_ID = 1001
+
+        @Volatile
+        internal var sharedBleObserver: W610BleObserver? = null
 
         private val _uiState = MutableStateFlow(VoiceSessionUiState())
         val uiState: StateFlow<VoiceSessionUiState> = _uiState
@@ -64,17 +68,40 @@ class CompanionVoiceService : Service() {
     private var latestStartId = 0
     private var disconnectedByBluetooth = false
     private var audioCallbackRegistered = false
+    private var activeTransportMode = VoiceTransportMode.SCO
+    private var activeTransport: VoiceAudioTransport? = null
+
+    private fun AudioDeviceInfo.isW610MediaOutput(): Boolean =
+        type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP &&
+            productName.toString().contains("W610", ignoreCase = true)
+
+    private fun requestStopFromRearButton() {
+        serviceScope.launch {
+            val job = sessionJob ?: return@launch
+            if (!_uiState.value.stopping) {
+                android.util.Log.i("W610Ble", "BLE service stopped by rear button")
+                _uiState.update { it.copy(stopping = true, status = "대화 종료 중…") }
+                activeTransport?.stopCapture()
+                job.cancel()
+            }
+        }
+    }
 
     private val audioDeviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesRemoved(removedDevices: Array<AudioDeviceInfo>) {
             if (disconnectedByBluetooth || sessionJob?.isActive != true) return
-            if (removedDevices.none { it.isW610Audio() }) return
             val audioManager = getSystemService(AudioManager::class.java)
-            if (
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                audioManager.availableCommunicationDevices.any { it.isW610Audio() }
-            ) {
-                return
+            if (activeTransportMode == VoiceTransportMode.BLE) {
+                if (removedDevices.none { it.isW610MediaOutput() }) return
+                if (audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { it.isW610MediaOutput() }) return
+            } else {
+                if (removedDevices.none { it.isW610Audio() }) return
+                if (
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    audioManager.availableCommunicationDevices.any { it.isW610Audio() }
+                ) {
+                    return
+                }
             }
             disconnectedByBluetooth = true
             _uiState.update { it.copy(starting = false, stopping = true, status = "안경 연결이 끊겨 대화를 종료했어요") }
@@ -92,6 +119,7 @@ class CompanionVoiceService : Service() {
                 stopSelfResult(startId)
             } else if (!_uiState.value.stopping) {
                 _uiState.update { it.copy(stopping = true, status = "대화 종료 중…") }
+                activeTransport?.stopCapture()
                 job.cancel()
             }
             return START_NOT_STICKY
@@ -99,6 +127,12 @@ class CompanionVoiceService : Service() {
         // 취소된 작업도 종료음을 재생하고 SCO를 해제할 때까지 통화 경로를 사용한다.
         if (sessionJob != null) return START_NOT_STICKY
         val playStartChime = intent?.getBooleanExtra(EXTRA_PLAY_START_CHIME, true) ?: true
+        val mode = if (intent?.getStringExtra(EXTRA_TRANSPORT_MODE) == VoiceTransportMode.BLE.name) {
+            VoiceTransportMode.BLE
+        } else {
+            VoiceTransportMode.SCO
+        }
+        activeTransportMode = mode
 
         ensureNotificationChannel()
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -123,6 +157,16 @@ class CompanionVoiceService : Service() {
         disconnectedByBluetooth = false
         registerBluetoothWatch()
         sessionJob = serviceScope.launch {
+            val transport: VoiceAudioTransport = if (mode == VoiceTransportMode.BLE) {
+                BleVoiceTransport(
+                    context = this@CompanionVoiceService,
+                    sharedObserver = sharedBleObserver,
+                    onRearButtonStop = ::requestStopFromRearButton,
+                )
+            } else {
+                ScoVoiceTransport(this@CompanionVoiceService)
+            }
+            activeTransport = transport
             try {
                 val result = runVoiceSession(
                     onTurnReady = { currentTurnFinish = it },
@@ -135,6 +179,7 @@ class CompanionVoiceService : Service() {
                         }
                     },
                     playStartChime = playStartChime,
+                    transport = transport,
                 )
                 _uiState.update { it.copy(status = result) }
             } catch (e: CancellationException) {
@@ -150,6 +195,7 @@ class CompanionVoiceService : Service() {
                 if (sessionJob != null) {
                     unregisterBluetoothWatch()
                     currentTurnFinish = null
+                    activeTransport = null
                     sessionJob = null
                     // 처리 대기 중인 새 시작 요청이 있으면 이전 세션의 종료가 서비스를 멈추지 않게 한다.
                     stopSelfResult(latestStartId)
@@ -166,7 +212,7 @@ class CompanionVoiceService : Service() {
         serviceScope.cancel()
         currentTurnFinish = null
         _uiState.update { it.copy(active = false, starting = false, stopping = false) }
-        disableBluetoothMic()
+        if (activeTransportMode == VoiceTransportMode.SCO) disableBluetoothMic()
         super.onDestroy()
     }
 
