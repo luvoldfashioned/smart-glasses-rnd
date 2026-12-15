@@ -80,6 +80,7 @@ internal data class LiveTranscript(
     val userText: String,
     val assistantText: String,
     val endRequested: Boolean = false,
+    val playedAudio: Boolean = false,
 )
 
 private suspend fun writePcm(track: AudioTrack, data: ByteArray): Int {
@@ -98,6 +99,7 @@ internal suspend fun streamLiveReply(
     messages: ReceiveChannel<JSONObject>,
     device: AudioDeviceInfo,
     socket: WebSocket? = null,
+    onPartialTranscript: (userText: String, assistantText: String) -> Unit = { _, _ -> },
     onPlaybackStart: (AudioDeviceInfo) -> Unit = {},
 ): LiveTranscript = withContext(Dispatchers.IO) {
     val sampleRate = 24_000
@@ -201,11 +203,24 @@ internal suspend fun streamLiveReply(
                 android.util.Log.i("SsudamLive", "Gemini reported reply interruption")
             }
 
+            var transcriptUpdated = false
             content.optJSONObject("inputTranscription")?.optString("text")?.let {
-                if (it.isNotEmpty()) userTranscript.append(it)
+                if (it.isNotEmpty()) {
+                    userTranscript.append(it)
+                    transcriptUpdated = true
+                }
             }
             content.optJSONObject("outputTranscription")?.optString("text")?.let {
-                if (it.isNotEmpty()) assistantTranscript.append(it)
+                if (it.isNotEmpty()) {
+                    assistantTranscript.append(it)
+                    transcriptUpdated = true
+                }
+            }
+            if (transcriptUpdated) {
+                onPartialTranscript(
+                    userTranscript.toString().trim(),
+                    assistantTranscript.toString().trim(),
+                )
             }
 
             val parts = content.optJSONObject("modelTurn")?.optJSONArray("parts")
@@ -251,6 +266,7 @@ internal suspend fun streamLiveReply(
                     userText = userTranscript.toString().trim(),
                     assistantText = assistantTranscript.toString().trim(),
                     endRequested = endRequested,
+                    playedAudio = totalAudioBytes > 0,
                 )
             }
         }

@@ -30,6 +30,8 @@ data class VoiceSessionUiState(
     val status: String = "",
     val route: String = "",
     val transcript: String = "",
+    val liveTranscript: String = "",
+    val liveAssistantSpeech: String = "",
 )
 
 class CompanionVoiceService : Service() {
@@ -175,7 +177,20 @@ class CompanionVoiceService : Service() {
                     onTranscript = { line ->
                         _uiState.update { state ->
                             val next = if (state.transcript.isEmpty()) line else "${state.transcript}\n\n$line"
-                            state.copy(transcript = next)
+                            state.copy(
+                                transcript = next,
+                                liveTranscript = "",
+                                liveAssistantSpeech = "",
+                            )
+                        }
+                    },
+                    onPartialTranscript = { userText, assistantText ->
+                        val partial = formatTurnEntry(userText, assistantText)
+                        _uiState.update {
+                            it.copy(
+                                liveTranscript = partial,
+                                liveAssistantSpeech = assistantText,
+                            )
                         }
                     },
                     playStartChime = playStartChime,
@@ -199,7 +214,15 @@ class CompanionVoiceService : Service() {
                     sessionJob = null
                     // 처리 대기 중인 새 시작 요청이 있으면 이전 세션의 종료가 서비스를 멈추지 않게 한다.
                     stopSelfResult(latestStartId)
-                    _uiState.update { it.copy(active = false, starting = false, stopping = false) }
+                    _uiState.update {
+                        it.copy(
+                            active = false,
+                            starting = false,
+                            stopping = false,
+                            liveTranscript = "",
+                            liveAssistantSpeech = "",
+                        )
+                    }
                 }
             }
         }

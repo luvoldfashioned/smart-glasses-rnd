@@ -137,6 +137,14 @@ internal suspend fun Context.runVoiceTurn(
     runVoiceTurnInSession(socket, messages, finishQuestion, onStatus, onRoute, onTranscript)
 }
 
+internal fun formatTurnEntry(userText: String, assistantText: String): String = buildString {
+    if (userText.isNotEmpty()) append("나: $userText")
+    if (assistantText.isNotEmpty()) {
+        if (isNotEmpty()) append("\n")
+        append("말벗: $assistantText")
+    }
+}
+
 private const val OPENING_GREETING_PROMPT =
     "어르신이 대화를 시작하셨습니다. 안내에 맞춰 자연스러운 한국어 한 문장으로 짧게 먼저 인사해 주세요."
 
@@ -146,11 +154,16 @@ private suspend fun playOpeningGreeting(
     device: AudioDeviceInfo,
     onStatus: (String) -> Unit,
     onTranscript: (String) -> Unit,
+    onPartialTranscript: (String, String) -> Unit = { _, _ -> },
 ) {
     while (messages.tryReceive().isSuccess) Unit
     onStatus("인사 준비 중...")
     check(socket.sendPromptText(OPENING_GREETING_PROMPT)) { "인사 요청을 보내지 못했습니다" }
-    val reply = streamLiveReply(messages, device) {
+    val reply = streamLiveReply(
+        messages = messages,
+        device = device,
+        onPartialTranscript = onPartialTranscript,
+    ) {
         onStatus("인사하는 중...")
     }
     if (reply.assistantText.isNotEmpty()) onTranscript("말벗: ${reply.assistantText}")
@@ -161,6 +174,7 @@ internal suspend fun Context.runVoiceSession(
     onStatus: (String) -> Unit,
     onRoute: (String) -> Unit,
     onTranscript: (String) -> Unit = {},
+    onPartialTranscript: (String, String) -> Unit = { _, _ -> },
     playStartChime: Boolean = true,
     transport: VoiceAudioTransport = ScoVoiceTransport(this),
 ): String = withLiveConnection(manualActivity = transport.manualActivity) { socket, messages ->
@@ -176,7 +190,7 @@ internal suspend fun Context.runVoiceSession(
         outputDevice = device
         serverSessionId = startServerSession()
         if (playStartChime && transport.playSessionChimes) playReadyChime(device)
-        playOpeningGreeting(socket, messages, device, onStatus, onTranscript)
+        playOpeningGreeting(socket, messages, device, onStatus, onTranscript, onPartialTranscript)
         var turn = 1
         while (currentCoroutineContext().isActive) {
             while (messages.tryReceive().isSuccess) Unit
@@ -191,6 +205,7 @@ internal suspend fun Context.runVoiceSession(
                 onStatus = { status -> onStatus("${turn}턴 · $status") },
                 onRoute = onRoute,
                 onTranscript = onTranscript,
+                onPartialTranscript = onPartialTranscript,
                 onTurnRecorded = { userText, assistantText ->
                     val sid = serverSessionId ?: return@runTurn
                     if (saveServerTurn(sid, currentTurn, userText, assistantText)) {
@@ -209,6 +224,12 @@ internal suspend fun Context.runVoiceSession(
                 TurnOutcome.END_BY_VOICE -> {
                     endedNormally = true
                     skipEndAudio = true
+                    endReason = "말씀에 따라 대화를 마쳤어요"
+                    break
+                }
+                TurnOutcome.END_BY_VOICE_SILENT -> {
+                    endedNormally = true
+                    skipEndAudio = false
                     endReason = "말씀에 따라 대화를 마쳤어요"
                     break
                 }
@@ -249,6 +270,7 @@ internal suspend fun Context.runVoiceTurnInSession(
     onStatus: (String) -> Unit,
     onRoute: (String) -> Unit,
     onTranscript: (String) -> Unit = {},
+    onPartialTranscript: (String, String) -> Unit = { _, _ -> },
     existingOutputDevice: AudioDeviceInfo? = null,
     autoFinishQuestion: Boolean = false,
     onTurnRecorded: (suspend (String, String) -> Unit)? = null,
@@ -325,7 +347,12 @@ internal suspend fun Context.runVoiceTurnInSession(
         Log.i("SsudamLive", "input sentMs=${sentBytes / 32} peak=$peak heardSpeech=$heardSpeech silence=${silenceMs}ms")
         onStatus("답변 기다리는 중...")
         onRoute("W610 입력 ${sentBytes / 32}ms · 최대 신호 $peak/32768")
-        val reply = streamLiveReply(messages, outputDevice, socket = socket) { route ->
+        val reply = streamLiveReply(
+            messages = messages,
+            device = outputDevice,
+            socket = socket,
+            onPartialTranscript = onPartialTranscript,
+        ) { route ->
             onStatus("답변 재생 중...")
             val playStartAt = SystemClock.elapsedRealtime()
             val finishMs = finishSentAt - speechEndAt
@@ -337,13 +364,7 @@ internal suspend fun Context.runVoiceTurnInSession(
             )
             onRoute("녹음·재생: ${formatAudioDevice(route)} · 지연 무음${silenceMs}+전송${finishMs}+첫소리${firstAudioMs}ms")
         }
-        val transcript = buildString {
-            if (reply.userText.isNotEmpty()) append("나: ${reply.userText}")
-            if (reply.assistantText.isNotEmpty()) {
-                if (isNotEmpty()) append("\n")
-                append("말벗: ${reply.assistantText}")
-            }
-        }
+        val transcript = formatTurnEntry(reply.userText, reply.assistantText)
         if (transcript.isNotEmpty()) onTranscript(transcript)
         if (onTurnRecorded != null && (reply.userText.isNotEmpty() || reply.assistantText.isNotEmpty())) {
             // 답변 재생 지연을 늘리지 않기 위해 턴 저장을 병렬로 시작한다.

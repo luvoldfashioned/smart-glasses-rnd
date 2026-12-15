@@ -29,6 +29,7 @@ internal enum class TurnOutcome {
     CONTINUE,
     END_SILENT,
     END_BY_VOICE,
+    END_BY_VOICE_SILENT,
 }
 
 private val EXIT_UTTERANCE_KEYWORDS = listOf(
@@ -57,6 +58,7 @@ internal interface VoiceAudioTransport {
         onStatus: (String) -> Unit,
         onRoute: (String) -> Unit,
         onTranscript: (String) -> Unit,
+        onPartialTranscript: (String, String) -> Unit = { _, _ -> },
         onTurnRecorded: suspend (String, String) -> Unit,
     ): TurnOutcome
     fun stopCapture() {}
@@ -80,6 +82,7 @@ internal class ScoVoiceTransport(
         onStatus: (String) -> Unit,
         onRoute: (String) -> Unit,
         onTranscript: (String) -> Unit,
+        onPartialTranscript: (String, String) -> Unit,
         onTurnRecorded: suspend (String, String) -> Unit,
     ): TurnOutcome {
         var lastUserText = ""
@@ -91,6 +94,7 @@ internal class ScoVoiceTransport(
             onStatus = onStatus,
             onRoute = onRoute,
             onTranscript = onTranscript,
+            onPartialTranscript = onPartialTranscript,
             existingOutputDevice = outputDevice,
             autoFinishQuestion = true,
             onTurnRecorded = { userText, assistantText ->
@@ -163,6 +167,7 @@ internal class BleVoiceTransport(
         onStatus: (String) -> Unit,
         onRoute: (String) -> Unit,
         onTranscript: (String) -> Unit,
+        onPartialTranscript: (String, String) -> Unit,
         onTurnRecorded: suspend (String, String) -> Unit,
     ): TurnOutcome = coroutineScope {
         val observer = checkNotNull(activeObserver) { "W610 BLE 연결이 준비되지 않았습니다" }
@@ -239,7 +244,12 @@ internal class BleVoiceTransport(
                 "earlyStop=$earlyFinishSent silenceMs=$silenceMs",
         )
         onStatus("답변 기다리는 중...")
-        val reply = streamLiveReply(messages, outputDevice, socket = socket) { route ->
+        val reply = streamLiveReply(
+            messages = messages,
+            device = outputDevice,
+            socket = socket,
+            onPartialTranscript = onPartialTranscript,
+        ) { route ->
             val playbackAt = SystemClock.elapsedRealtime()
             Log.i(
                 "W610Ble",
@@ -249,13 +259,7 @@ internal class BleVoiceTransport(
             onStatus("답변 재생 중...")
             onRoute("BLE 입력 · ${formatAudioDevice(route)} · 첫소리 ${playbackAt - endSentAt}ms")
         }
-        val transcript = buildString {
-            if (reply.userText.isNotEmpty()) append("나: ${reply.userText}")
-            if (reply.assistantText.isNotEmpty()) {
-                if (isNotEmpty()) append("\n")
-                append("말벗: ${reply.assistantText}")
-            }
-        }
+        val transcript = formatTurnEntry(reply.userText, reply.assistantText)
         if (transcript.isNotEmpty()) onTranscript(transcript)
         if (reply.userText.isNotEmpty() || reply.assistantText.isNotEmpty()) {
             withContext(NonCancellable) {
@@ -263,8 +267,8 @@ internal class BleVoiceTransport(
             }
         }
         if (reply.endRequested || isExitUtterance(reply.userText)) {
-            Log.i("W610Ble", "BLE session ended by voice (tool=${reply.endRequested})")
-            TurnOutcome.END_BY_VOICE
+            Log.i("W610Ble", "BLE session ended by voice (tool=${reply.endRequested} audio=${reply.playedAudio})")
+            if (reply.playedAudio) TurnOutcome.END_BY_VOICE else TurnOutcome.END_BY_VOICE_SILENT
         } else {
             TurnOutcome.CONTINUE
         }
