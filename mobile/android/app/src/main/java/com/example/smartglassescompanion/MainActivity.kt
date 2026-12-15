@@ -33,6 +33,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,11 +47,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.io.File
+import java.io.IOException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : ComponentActivity() {
     private var recorder: MediaRecorder? = null
@@ -189,25 +194,158 @@ class MainActivity : ComponentActivity() {
                 onDispose { observer.release() }
             }
             val outputFile = File(cacheDir, "test_record.m4a")
-            val requestMicrophone = rememberLauncherForActivityResult(
+            var observeBle by remember { mutableStateOf(false) }
+            var bleStatus by remember { mutableStateOf("") }
+            var observeButtonOnly by remember { mutableStateOf(false) }
+            var bleObserver by remember { mutableStateOf<W610BleObserver?>(null) }
+            val captureNextBleSample = remember { AtomicBoolean(false) }
+            var bleDecodeRunning by remember { mutableStateOf(false) }
+            var saveNextBleLiveInput by remember { mutableStateOf(false) }
+            var streamBleLiveInput by remember { mutableStateOf(true) }
+            var scoProbeRunning by remember { mutableStateOf(false) }
+            var scoProbeStatus by remember { mutableStateOf("") }
+            val startBleLiveTest: (Int) -> Unit = startTest@{ turnCount ->
+                val observer = bleObserver ?: return@startTest
+                val saveInput = saveNextBleLiveInput
+                val streamInput = streamBleLiveInput
+                saveNextBleLiveInput = false
+                showServiceState = false
+                transcriptStatus = ""
+                isCheckingLive = true
+                bleStatus = "Gemini Live 연결 중"
+                scope.launch {
+                    try {
+                        bleStatus = runBleLiveTest(
+                            observer = observer,
+                            turnCount = turnCount,
+                            saveInput = saveInput,
+                            streamInput = streamInput,
+                            onStatus = { message -> runOnUiThread { bleStatus = message } },
+                            onTranscript = { turn, reply ->
+                                runOnUiThread {
+                                    val entry = "${turn}턴\n나: ${reply.userText}\n말벗: ${reply.assistantText}"
+                                    transcriptStatus = listOf(transcriptStatus, entry)
+                                        .filter { it.isNotEmpty() }.joinToString("\n\n")
+                                }
+                            },
+                        )
+                    } catch (error: IllegalStateException) {
+                        bleStatus = error.message ?: "BLE 말벗 시험 실패"
+                    } finally {
+                        isCheckingLive = false
+                    }
+                }
+            }
+            val playSpeakerTest = { requestMicrophone: Boolean ->
+                val observer = bleObserver
+                isPlaying = true
+                scope.launch {
+                    try {
+                        playW610MediaTest { route ->
+                            android.util.Log.i("W610Ble", "Speaker test: A2DP route active (type=${route.type})")
+                        }
+                        bleStatus = "W610 미디어 시험음 재생 완료"
+                        android.util.Log.i("W610Ble", "Speaker test: playback completed")
+                        if (requestMicrophone && observer != null &&
+                            observer === bleObserver && observeButtonOnly
+                        ) {
+                            observer.requestMicrophoneStream()
+                        }
+                    } catch (error: IllegalStateException) {
+                        bleStatus = error.message ?: "W610 미디어 재생 실패"
+                    } finally {
+                        isPlaying = false
+                    }
+                }
+            }
+            LaunchedEffect(scoProbeRunning, showDevTools, observeBle) {
+                if (!scoProbeRunning) return@LaunchedEffect
+                if (!showDevTools || !observeBle) {
+                    scoProbeRunning = false
+                    return@LaunchedEffect
+                }
+                try {
+                    scoProbeStatus = "1/3 · SCO 꺼짐 · 뒤 버튼 한 번"
+                    android.util.Log.i("W610Ble", "SCO probe: before")
+                    delay(8_000)
+                    acquireW610CommunicationDevice()
+                    scoProbeStatus = "2/3 · SCO 켜짐 · 뒤 버튼 한 번"
+                    android.util.Log.i("W610Ble", "SCO probe: connected")
+                    delay(8_000)
+                    disableBluetoothMic()
+                    delay(1_000)
+                    scoProbeStatus = "3/3 · SCO 해제 요청 후 · 뒤 버튼 한 번"
+                    android.util.Log.i("W610Ble", "SCO probe: release requested")
+                    delay(8_000)
+                    scoProbeStatus = "SCO 비교 종료"
+                } catch (error: IllegalStateException) {
+                    scoProbeStatus = error.message ?: "SCO 비교 실패"
+                } finally {
+                    disableBluetoothMic()
+                    scoProbeRunning = false
+                }
+            }
+            val requestBluetoothConnect = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestPermission()
             ) { granted ->
-                status = if (granted) "마이크 사용 허용됨" else "마이크 사용이 거부됐어요"
+                observeBle = granted
+                if (!granted) bleStatus = "블루투스 권한을 허용해 주세요"
             }
-            val startVoiceService = {
+            val startVoiceService = { playStartChime: Boolean ->
                 CompanionVoiceService.markStarting()
                 val intent = Intent(this@MainActivity, CompanionVoiceService::class.java)
                     .setAction(CompanionVoiceService.ACTION_START)
+                    .putExtra(CompanionVoiceService.EXTRA_PLAY_START_CHIME, playStartChime)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     startForegroundService(intent)
                 } else {
                     startService(intent)
                 }
             }
+            DisposableEffect(showDevTools, observeBle) {
+                if (!showDevTools || !observeBle) return@DisposableEffect onDispose {}
+                val observer = W610BleObserver(
+                    context = this@MainActivity,
+                    onEvent = { message -> runOnUiThread { bleStatus = message } },
+                    captureNextSample = captureNextBleSample,
+                    onRearButtonPress = {
+                        runOnUiThread {
+                            val state = CompanionVoiceService.uiState.value
+                            val focused = hasWindowFocus()
+                            android.util.Log.i("W610Ble", "Voice state: focused=$focused active=${state.active} starting=${state.starting} stopping=${state.stopping}")
+                            if (!focused || scoProbeRunning || observeButtonOnly || isPlaying) return@runOnUiThread
+                            if (state.starting || state.stopping) return@runOnUiThread
+                            if (state.active) {
+                                android.util.Log.i("W610Ble", "Voice stop requested")
+                                startService(
+                                    Intent(this@MainActivity, CompanionVoiceService::class.java)
+                                        .setAction(CompanionVoiceService.ACTION_STOP)
+                                )
+                            } else if (checkSelfPermission(microphone) == PackageManager.PERMISSION_GRANTED) {
+                                showServiceState = true
+                                startVoiceService(false)
+                            }
+                        }
+                    },
+                )
+                bleObserver = observer
+                observer.start()
+                onDispose {
+                    bleObserver = null
+                    captureNextBleSample.set(false)
+                    observer.release()
+                }
+            }
+
+            val requestMicrophone = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestPermission()
+            ) { granted ->
+                status = if (granted) "마이크 사용 허용됨" else "마이크 사용이 거부됐어요"
+            }
             val requestNotifications = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestPermission()
             ) {
-                startVoiceService()
+                startVoiceService(true)
             }
 
             MaterialTheme {
@@ -242,7 +380,7 @@ class MainActivity : ComponentActivity() {
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(68.dp),
-                                    enabled = !sessionState.starting && !sessionState.stopping &&
+                                    enabled = !scoProbeRunning && !sessionState.starting && !sessionState.stopping &&
                                         (sessionState.active || (!isCheckingLive && !isRecording && !isPlaying && !isStreaming && finishQuestion == null)),
                                     onClick = {
                                         if (sessionState.active) {
@@ -260,7 +398,7 @@ class MainActivity : ComponentActivity() {
                                             ) {
                                                 requestNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
                                             } else {
-                                                startVoiceService()
+                                                startVoiceService(true)
                                             }
                                         }
                                     },
@@ -454,6 +592,127 @@ class MainActivity : ComponentActivity() {
                                                 Text(if (isListeningTouch) "안경 터치 감지 끄기" else "안경 터치 감지 켜기")
                                             }
                                             if (touchStatus.isNotEmpty()) Text(touchStatus, fontSize = 14.sp)
+                                            Button(onClick = {
+                                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                                                    checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+                                                ) {
+                                                    requestBluetoothConnect.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                                                } else {
+                                                    observeBle = !observeBle
+                                                    if (!observeBle) bleStatus = ""
+                                                }
+                                            }) {
+                                                Text(if (observeBle) "BLE 관찰 끄기" else "BLE 관찰 켜기")
+                                            }
+                                            if (bleStatus.isNotEmpty()) Text(bleStatus, fontSize = 14.sp)
+                                            TextButton(
+                                                enabled = observeBle && !scoProbeRunning && !sessionState.active,
+                                                onClick = {
+                                                    observeButtonOnly = !observeButtonOnly
+                                                    android.util.Log.i("W610Ble", "Button observation only: $observeButtonOnly")
+                                                },
+                                            ) {
+                                                Text(if (observeButtonOnly) "신호만 관찰 끄기" else "신호만 관찰 켜기")
+                                            }
+                                            TextButton(
+                                                enabled = observeBle && observeButtonOnly &&
+                                                    !scoProbeRunning && !sessionState.active,
+                                                onClick = {
+                                                    captureNextBleSample.set(true)
+                                                    bleStatus = "다음 순정 수음 한 번을 캡처합니다"
+                                                },
+                                            ) {
+                                                Text("다음 BLE 음성 한 번 캡처")
+                                            }
+                                            TextButton(
+                                                enabled = bleObserver != null && observeButtonOnly &&
+                                                    !scoProbeRunning && !sessionState.active,
+                                                onClick = { bleObserver?.requestMicrophoneStream() },
+                                            ) {
+                                                Text("BLE 수음 요청")
+                                            }
+                                            TextButton(
+                                                enabled = bleObserver != null && observeButtonOnly &&
+                                                    !scoProbeRunning && !sessionState.active,
+                                                onClick = { bleObserver?.finishSampleCapture() },
+                                            ) {
+                                                Text("BLE 캡처 마침")
+                                            }
+                                            TextButton(
+                                                enabled = bleObserver != null && !bleDecodeRunning && !isCheckingLive,
+                                                onClick = {
+                                                    val observer = bleObserver ?: return@TextButton
+                                                    scope.launch {
+                                                        bleDecodeRunning = true
+                                                        bleStatus = "저장된 소리 조각을 차례로 처리 중..."
+                                                        try {
+                                                            bleStatus = withContext(Dispatchers.IO) {
+                                                                observer.replayCachedSampleRealtime()
+                                                            }
+                                                        } catch (error: IOException) {
+                                                            bleStatus = "Opus 샘플 읽기 실패: ${error.message}"
+                                                        } catch (error: IllegalArgumentException) {
+                                                            bleStatus = "Opus 설정 실패: ${error.message}"
+                                                        } catch (error: IllegalStateException) {
+                                                            bleStatus = "Opus 디코딩 실패: ${error.message}"
+                                                        } finally {
+                                                            bleDecodeRunning = false
+                                                        }
+                                                    }
+                                                },
+                                            ) {
+                                                Text("저장 샘플 순차 디코딩")
+                                            }
+                                            val speakerTestReady = !scoProbeRunning && !sessionState.active &&
+                                                !isRecording && !isPlaying && !isStreaming &&
+                                                !isCheckingLive && finishQuestion == null
+                                            TextButton(
+                                                enabled = speakerTestReady,
+                                                onClick = { playSpeakerTest(false) },
+                                            ) {
+                                                Text("W610 스피커 시험음")
+                                            }
+                                            TextButton(
+                                                enabled = speakerTestReady && bleObserver != null && observeButtonOnly,
+                                                onClick = { playSpeakerTest(true) },
+                                            ) {
+                                                Text("시험음 재생 후 BLE 수음")
+                                            }
+                                            TextButton(
+                                                enabled = !isCheckingLive && observeButtonOnly,
+                                                onClick = { saveNextBleLiveInput = !saveNextBleLiveInput },
+                                            ) {
+                                                Text(if (saveNextBleLiveInput) "한 턴 입력 저장 끄기" else "한 턴 입력 저장 켜기")
+                                            }
+                                            TextButton(
+                                                enabled = !isCheckingLive,
+                                                onClick = { streamBleLiveInput = !streamBleLiveInput },
+                                            ) {
+                                                Text(if (streamBleLiveInput) "BLE 전송 · 실시간" else "BLE 전송 · 일괄")
+                                            }
+                                            TextButton(
+                                                enabled = speakerTestReady && bleObserver != null &&
+                                                    observeButtonOnly && !bleDecodeRunning,
+                                                onClick = { startBleLiveTest(1) },
+                                            ) {
+                                                Text("BLE 말벗 한 턴 시험")
+                                            }
+                                            TextButton(
+                                                enabled = speakerTestReady && bleObserver != null &&
+                                                    observeButtonOnly && !bleDecodeRunning,
+                                                onClick = { startBleLiveTest(2) },
+                                            ) {
+                                                Text("BLE 말벗 두 턴 시험")
+                                            }
+                                            Button(
+                                                enabled = observeBle && !scoProbeRunning && !sessionState.active &&
+                                                    !isRecording && !isPlaying && !isStreaming && !isCheckingLive &&
+                                                    finishQuestion == null,
+                                                onClick = { scoProbeRunning = true },
+                                            ) {
+                                                Text("SCO 상태 비교 시작")
+                                            }
+                                            if (scoProbeStatus.isNotEmpty()) Text(scoProbeStatus, fontSize = 14.sp)
                                         }
                                     }
                                 }
