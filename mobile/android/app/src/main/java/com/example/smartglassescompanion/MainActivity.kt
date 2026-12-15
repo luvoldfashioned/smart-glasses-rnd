@@ -317,6 +317,7 @@ class MainActivity : ComponentActivity() {
                             if (bleLiveJob?.isActive == true) {
                                 android.util.Log.i("W610Ble", "BLE Live stopped by rear button")
                                 bleLiveJob?.cancel()
+                                bleObserver?.stopMicrophoneStream()
                                 return@runOnUiThread
                             }
                             val state = CompanionVoiceService.uiState.value

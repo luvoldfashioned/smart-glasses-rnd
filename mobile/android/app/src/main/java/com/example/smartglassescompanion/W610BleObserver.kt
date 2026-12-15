@@ -59,6 +59,24 @@ internal class W610BleObserver(
 
     @SuppressLint("MissingPermission")
     @Synchronized
+    private fun writeControl(payload: ByteArray): Boolean {
+        val connection = gatt ?: return false
+        val channel = connection.getService(CONTROL_SERVICE_UUID)?.getCharacteristic(CONTROL_UUID)
+        if (subscribedCount == 0 || channel == null) return false
+        val writeType = BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            connection.writeCharacteristic(channel, payload, writeType) == BluetoothGatt.GATT_SUCCESS
+        } else {
+            @Suppress("DEPRECATION")
+            channel.value = payload
+            channel.writeType = writeType
+            @Suppress("DEPRECATION")
+            connection.writeCharacteristic(channel)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    @Synchronized
     fun requestMicrophoneStream() {
         val connection = gatt ?: return onEvent("W610 BLE에 연결해 주세요")
         if (microphoneRequestPending || audioSample != null) {
@@ -69,27 +87,26 @@ internal class W610BleObserver(
             onEvent("W610 BLE 수음 채널을 준비하지 못했습니다")
             return
         }
-        val writeType = BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
         firstAudioSeen.set(false)
         Log.i(TAG, "BLE microphone requested")
-        val queued = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            connection.writeCharacteristic(channel, START_MICROPHONE, writeType) == BluetoothGatt.GATT_SUCCESS
-        } else {
-            @Suppress("DEPRECATION")
-            channel.value = START_MICROPHONE
-            channel.writeType = writeType
-            @Suppress("DEPRECATION")
-            connection.writeCharacteristic(channel)
-        }
+        val queued = writeControl(START_MICROPHONE)
         if (queued) microphoneRequestPending = true
         Log.i(TAG, "BLE microphone request queued=$queued")
         onEvent(if (queued) "BLE 수음 요청을 보냈습니다" else "BLE 수음 요청을 보내지 못했습니다")
     }
 
     @Synchronized
+    fun stopMicrophoneStream(): Boolean {
+        val queued = writeControl(STOP_MICROPHONE)
+        Log.i(TAG, "BLE microphone stop requested queued=$queued")
+        return queued
+    }
+
+    @Synchronized
     fun finishLiveCaptureEarly(): Boolean {
         if (liveCapture == null || audioSample == null) return false
         Log.i(TAG, "BLE capture early-finish by silence")
+        stopMicrophoneStream()
         finishSampleCapture()
         return true
     }
@@ -676,5 +693,6 @@ internal class W610BleObserver(
         val CONTROL_UUID: UUID = UUID.fromString("de5bf72a-d711-4e47-af26-65e3012a5dc7")
         // HeyCyan 호환 모델의 순정 음성 비서 수음 명령이다.
         val START_MICROPHONE = byteArrayOf(0xBC.toByte(), 0x41, 0x03, 0x00, 0x90.toByte(), 0x52.toByte(), 0x02, 0x01, 0x07)
+        val STOP_MICROPHONE = byteArrayOf(0xBC.toByte(), 0x41, 0x03, 0x00, 0x90.toByte(), 0x57, 0x02, 0x01, 0x0B)
     }
 }
