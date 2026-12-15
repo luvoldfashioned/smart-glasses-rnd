@@ -252,6 +252,7 @@ internal suspend fun Context.runVoiceTurnInSession(
                 }
                 if (!routeReady) {
                     routeReady = true
+                    Log.i("SsudamLive", "W610 capture ready")
                     onRoute("녹음 장치: ${formatAudioDevice(input)}")
                     onStatus("말씀하세요")
                 }

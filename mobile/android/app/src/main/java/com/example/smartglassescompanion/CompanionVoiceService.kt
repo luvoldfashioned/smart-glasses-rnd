@@ -36,6 +36,7 @@ class CompanionVoiceService : Service() {
     companion object {
         const val ACTION_START = "com.example.smartglassescompanion.action.START_VOICE_SERVICE"
         const val ACTION_STOP = "com.example.smartglassescompanion.action.STOP_VOICE_SERVICE"
+        const val EXTRA_PLAY_START_CHIME = "play_start_chime"
         private const val CHANNEL_ID = "ssudam_voice"
         private const val NOTIFICATION_ID = 1001
 
@@ -97,6 +98,7 @@ class CompanionVoiceService : Service() {
         }
         // 취소된 작업도 종료음을 재생하고 SCO를 해제할 때까지 통화 경로를 사용한다.
         if (sessionJob != null) return START_NOT_STICKY
+        val playStartChime = intent?.getBooleanExtra(EXTRA_PLAY_START_CHIME, true) ?: true
 
         ensureNotificationChannel()
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -132,6 +134,7 @@ class CompanionVoiceService : Service() {
                             state.copy(transcript = next)
                         }
                     },
+                    playStartChime = playStartChime,
                 )
                 _uiState.update { it.copy(status = result) }
             } catch (e: CancellationException) {
