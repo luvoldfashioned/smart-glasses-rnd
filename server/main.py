@@ -135,7 +135,7 @@ def delete_session(session_id: str):
 
 
 @app.post("/v1/live-tokens")
-def create_live_token(response: Response):
+def create_live_token(response: Response, manual_activity: bool = False):
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key or api_key == "your_api_key_here":
         raise HTTPException(status_code=503, detail="GEMINI_API_KEY is not configured.")
@@ -164,6 +164,13 @@ def create_live_token(response: Response):
                                 language_codes=["ko-KR"],
                             ),
                             output_audio_transcription=types.AudioTranscriptionConfig(),
+                            realtime_input_config=(
+                                types.RealtimeInputConfig(
+                                    automatic_activity_detection=types.AutomaticActivityDetection(disabled=True),
+                                )
+                                if manual_activity
+                                else None
+                            ),
                         ),
                     ),
                 )
