@@ -161,10 +161,10 @@ internal fun ChatBubbleRow(
             ) {
                 Surface(
                     shape = RoundedCornerShape(
-                        topStart = 20.dp,
-                        topEnd = 4.dp,
-                        bottomStart = 20.dp,
-                        bottomEnd = 20.dp,
+                        topStart = 22.dp,
+                        topEnd = 10.dp,
+                        bottomStart = 22.dp,
+                        bottomEnd = 22.dp,
                     ),
                     color = SsudamColors.SagePrimary,
                     modifier = Modifier
@@ -210,13 +210,12 @@ internal fun ChatBubbleRow(
                     }
                     Surface(
                         shape = RoundedCornerShape(
-                            topStart = 4.dp,
-                            topEnd = 20.dp,
-                            bottomStart = 20.dp,
-                            bottomEnd = 20.dp,
+                            topStart = 10.dp,
+                            topEnd = 22.dp,
+                            bottomStart = 22.dp,
+                            bottomEnd = 22.dp,
                         ),
                         color = SsudamColors.CardSurface,
-                        border = BorderStroke(1.dp, Color(0xFFEAE7DF)),
                         shadowElevation = 1.dp,
                         modifier = Modifier.animateContentSize(animationSpec = bubbleSizeSpec),
                     ) {

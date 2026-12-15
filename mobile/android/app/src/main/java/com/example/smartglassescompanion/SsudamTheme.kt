@@ -1,9 +1,25 @@
 package com.example.smartglassescompanion
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.Typography
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 internal object SsudamColors {
     val PaperBg = Color(0xFFF6F5F0)
@@ -27,6 +43,33 @@ internal object SsudamColors {
     val TextSecondary = Color(0xFF5A6661)
 }
 
+internal val SsudamFontFamily = FontFamily(
+    Font(R.font.nanum_square_round_r, FontWeight.Normal),
+    Font(R.font.nanum_square_round_r, FontWeight.Medium),
+    Font(R.font.nanum_square_round_b, FontWeight.SemiBold),
+    Font(R.font.nanum_square_round_b, FontWeight.Bold),
+    Font(R.font.nanum_square_round_eb, FontWeight.ExtraBold),
+)
+
+private val BaseTypography = Typography()
+private val SsudamTypography = Typography(
+    displayLarge = BaseTypography.displayLarge.copy(fontFamily = SsudamFontFamily),
+    displayMedium = BaseTypography.displayMedium.copy(fontFamily = SsudamFontFamily),
+    displaySmall = BaseTypography.displaySmall.copy(fontFamily = SsudamFontFamily),
+    headlineLarge = BaseTypography.headlineLarge.copy(fontFamily = SsudamFontFamily),
+    headlineMedium = BaseTypography.headlineMedium.copy(fontFamily = SsudamFontFamily),
+    headlineSmall = BaseTypography.headlineSmall.copy(fontFamily = SsudamFontFamily),
+    titleLarge = BaseTypography.titleLarge.copy(fontFamily = SsudamFontFamily),
+    titleMedium = BaseTypography.titleMedium.copy(fontFamily = SsudamFontFamily),
+    titleSmall = BaseTypography.titleSmall.copy(fontFamily = SsudamFontFamily),
+    bodyLarge = BaseTypography.bodyLarge.copy(fontFamily = SsudamFontFamily),
+    bodyMedium = BaseTypography.bodyMedium.copy(fontFamily = SsudamFontFamily),
+    bodySmall = BaseTypography.bodySmall.copy(fontFamily = SsudamFontFamily),
+    labelLarge = BaseTypography.labelLarge.copy(fontFamily = SsudamFontFamily),
+    labelMedium = BaseTypography.labelMedium.copy(fontFamily = SsudamFontFamily),
+    labelSmall = BaseTypography.labelSmall.copy(fontFamily = SsudamFontFamily),
+)
+
 private val SsudamLightColorScheme = lightColorScheme(
     primary = SsudamColors.SagePrimary,
     onPrimary = Color.White,
@@ -46,9 +89,54 @@ private val SsudamLightColorScheme = lightColorScheme(
 )
 
 @Composable
+internal fun SsudamWordmark(modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Canvas(modifier = Modifier.size(22.dp)) {
+            val s = size.minDimension
+            val cx = s * 0.50f
+            val stemBottom = s * 0.88f
+            val stemTop = s * 0.54f
+            drawLine(
+                color = SsudamColors.SagePrimary,
+                start = Offset(cx, stemBottom),
+                end = Offset(cx, stemTop),
+                strokeWidth = s * 0.11f,
+                cap = StrokeCap.Round,
+            )
+            val leftLeaf = Path().apply {
+                moveTo(cx, stemTop + s * 0.04f)
+                cubicTo(cx - s * 0.34f, stemTop + s * 0.04f, cx - s * 0.44f, stemTop - s * 0.22f, cx - s * 0.38f, stemTop - s * 0.38f)
+                cubicTo(cx - s * 0.14f, stemTop - s * 0.42f, cx - s * 0.02f, stemTop - s * 0.20f, cx, stemTop + s * 0.04f)
+                close()
+            }
+            drawPath(leftLeaf, color = SsudamColors.SagePrimary)
+            val rightLeaf = Path().apply {
+                moveTo(cx, stemTop + s * 0.02f)
+                cubicTo(cx + s * 0.02f, stemTop - s * 0.22f, cx + s * 0.18f, stemTop - s * 0.44f, cx + s * 0.42f, stemTop - s * 0.36f)
+                cubicTo(cx + s * 0.44f, stemTop - s * 0.14f, cx + s * 0.28f, stemTop + s * 0.04f, cx, stemTop + s * 0.02f)
+                close()
+            }
+            drawPath(rightLeaf, color = SsudamColors.SageLight)
+        }
+        Text(
+            text = "쓰담",
+            fontSize = 25.sp,
+            fontWeight = FontWeight.ExtraBold,
+            letterSpacing = (-0.5).sp,
+            color = SsudamColors.SagePrimary,
+        )
+    }
+}
+
+@Composable
 internal fun SsudamTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = SsudamLightColorScheme,
+        typography = SsudamTypography,
         content = content,
     )
 }

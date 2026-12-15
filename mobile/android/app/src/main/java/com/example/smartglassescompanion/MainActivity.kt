@@ -595,12 +595,7 @@ class MainActivity : ComponentActivity() {
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(
-                                    text = "쓰담",
-                                    fontSize = 26.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = SsudamColors.SagePrimary,
-                                )
+                                SsudamWordmark()
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -617,8 +612,8 @@ class MainActivity : ComponentActivity() {
                                     }
                                     Surface(
                                         shape = RoundedCornerShape(50),
-                                        color = Color(0xECF4F8F6),
-                                        border = BorderStroke(1.dp, SsudamColors.CardBorder),
+                                        color = Color(0xF0F4F8F6),
+                                        shadowElevation = 1.dp,
                                     ) {
                                         Row(
                                             modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
@@ -642,14 +637,14 @@ class MainActivity : ComponentActivity() {
                                     val historyEnabled = !sessionState.active && !sessionState.starting && !sessionState.stopping
                                     Surface(
                                         shape = RoundedCornerShape(50),
-                                        color = if (historyEnabled) Color(0xF2FFFFFF) else Color(0x99FFFFFF),
-                                        border = BorderStroke(1.dp, SsudamColors.CardBorder),
+                                        color = if (historyEnabled) Color(0xF7FFFFFF) else Color(0x99FFFFFF),
+                                        shadowElevation = if (historyEnabled) 1.dp else 0.dp,
                                         modifier = Modifier.clickable(enabled = historyEnabled) {
                                             showHistory = true
                                         },
                                     ) {
                                         Text(
-                                            text = "지난 대화",
+                                            text = "지난 이야기",
                                             fontSize = 13.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             color = if (historyEnabled) SsudamColors.SagePrimary else SsudamColors.TextSecondary,
@@ -749,7 +744,6 @@ class MainActivity : ComponentActivity() {
                                                 Surface(
                                                     shape = RoundedCornerShape(50),
                                                     color = SsudamColors.WallWarm,
-                                                    border = BorderStroke(1.dp, SsudamColors.CardBorder),
                                                     modifier = Modifier.clickable { sheetDetent = target },
                                                 ) {
                                                     Text(
@@ -757,14 +751,14 @@ class MainActivity : ComponentActivity() {
                                                         fontSize = 12.sp,
                                                         fontWeight = FontWeight.SemiBold,
                                                         color = SsudamColors.TextSecondary,
-                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
                                                     )
                                                 }
                                             }
                                             if (isPeek) {
                                                 val latest = latestTranscriptLine(displayTranscript)
                                                 val previewText = when {
-                                                    latest == null -> "쓰담 대화"
+                                                    latest == null -> "오늘의 이야기"
                                                     latest.first == ChatSpeaker.USER -> "나 · ${latest.second}"
                                                     else -> latest.second
                                                 }
@@ -805,9 +799,9 @@ class MainActivity : ComponentActivity() {
                                                         SsudamAvatarBadge(size = 28.dp)
                                                         Column {
                                                             Text(
-                                                                text = "쓰담 대화",
-                                                                fontSize = 14.sp,
-                                                                fontWeight = FontWeight.Bold,
+                                                                text = "오늘의 이야기",
+                                                                fontSize = 15.sp,
+                                                                fontWeight = FontWeight.ExtraBold,
                                                                 color = SsudamColors.TextPrimary,
                                                             )
                                                             if (sessionState.active || sheetDetent == TranscriptSheetDetent.FULL) {
