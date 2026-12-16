@@ -567,3 +567,444 @@ def test_get_current_weather_summary_uses_device_coordinates_and_city(monkeypatc
     assert captured["params"]["longitude"] == "127.11"
     assert summary is not None
     assert summary.startswith("성남시 기준 현재: 맑음")
+
+
+def test_init_db_migrates_legacy_memory_facts_table(tmp_path):
+    db_file = tmp_path / "legacy.db"
+    with closing(sqlite3.connect(db_file)) as conn, conn:
+        conn.execute(
+            """
+            CREATE TABLE sessions (
+                id TEXT PRIMARY KEY,
+                started_at TEXT NOT NULL,
+                ended_at TEXT,
+                summary TEXT NOT NULL DEFAULT ''
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE memory_facts (
+                id TEXT PRIMARY KEY,
+                session_id TEXT,
+                category TEXT NOT NULL,
+                fact_key TEXT NOT NULL,
+                content TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT '미확인',
+                updated_at TEXT NOT NULL,
+                UNIQUE(category, fact_key)
+            )
+            """
+        )
+
+    storage.init_db(db_file)
+    with closing(sqlite3.connect(db_file)) as conn:
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(memory_facts)").fetchall()}
+    assert {"event_at", "place"}.issubset(cols)
+
+    session = storage.create_session(db_path=db_file)
+    saved = storage.upsert_memory_facts(
+        session["session_id"],
+        [
+            {
+                "category": "schedule",
+                "fact_key": "주민센터_방문",
+                "content": "내일 오전 10시 주민센터 방문",
+                "status": "예정",
+                "event_at": "2026-12-17T10:00",
+                "place": "주민센터",
+            }
+        ],
+        db_path=db_file,
+    )
+    assert len(saved) == 1
+    listed = storage.list_memory_facts(db_path=db_file)
+    assert listed[0]["event_at"] == "2026-12-17T10:00"
+    assert listed[0]["place"] == "주민센터"
+
+
+def test_list_memory_facts_priority_sort_and_coalesce_update(tmp_path, monkeypatch):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    sid = storage.create_session()["session_id"]
+
+    storage.upsert_memory_facts(
+        sid,
+        [{"category": "meal", "fact_key": "아침_식사", "content": "아침 식사함", "status": "완료"}],
+    )
+    time.sleep(0.01)
+    storage.upsert_memory_facts(
+        sid,
+        [{"category": "schedule", "fact_key": "미정_외출", "content": "이번 주 외출 예정", "status": "예정"}],
+    )
+    time.sleep(0.01)
+    storage.upsert_memory_facts(
+        sid,
+        [{"category": "medication", "fact_key": "점심_약", "content": "점심 약 확인 필요", "status": "미확인"}],
+    )
+    time.sleep(0.01)
+    storage.upsert_memory_facts(
+        sid,
+        [
+            {
+                "category": "schedule",
+                "fact_key": "먼_일정",
+                "content": "다음 주 치과 검진",
+                "status": "예정",
+                "event_at": "2026-12-22T14:00",
+                "place": "치과",
+            }
+        ],
+    )
+    time.sleep(0.01)
+    storage.upsert_memory_facts(
+        sid,
+        [
+            {
+                "category": "schedule",
+                "fact_key": "가까운_일정",
+                "content": "내일 한양병원 방문",
+                "status": "예정",
+                "event_at": "2026-12-17T10:00",
+                "place": "한양병원",
+            }
+        ],
+    )
+
+    keys_in_order = [f["fact_key"] for f in storage.list_memory_facts()]
+    assert keys_in_order == ["가까운_일정", "먼_일정", "점심_약", "미정_외출", "아침_식사"]
+
+    updated = storage.upsert_memory_facts(
+        sid,
+        [
+            {
+                "category": "schedule",
+                "fact_key": "가까운_일정",
+                "content": "내일 한양병원 오전 11시 방문",
+                "status": "예정",
+                "event_at": "2026-12-17T11:00",
+                "place": None,
+            }
+        ],
+    )
+    assert updated[0]["place"] == "한양병원"
+    assert updated[0]["event_at"] == "2026-12-17T11:00"
+
+
+def test_memory_fact_event_at_place_extraction_patch_and_live_token(tmp_path, monkeypatch):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
+    client = TestClient(main.app)
+
+    session_id = client.post("/v1/sessions").json()["session_id"]
+    client.put(
+        f"/v1/sessions/{session_id}/turns/1",
+        json={"user_text": "내일 오후 3시에 한양병원 가야 해", "assistant_text": "네, 기억해 둘게요."},
+    )
+
+    fake_json = (
+        '{"summary":"내일 오후 3시 한양병원 방문 예정.",'
+        '"facts":[{"category":"schedule","fact_key":"한양병원_방문","content":"한양병원 방문",'
+        '"status":"예정","event_at":"2026-12-17T15:00","place":"한양병원"}]}'
+    )
+
+    class FakeAuthTokens:
+        def create(self, config):
+            captured["config"] = config
+            return SimpleNamespace(name="auth_tokens/fake-token")
+
+    class FakeModels:
+        def generate_content(self, **kwargs):
+            return SimpleNamespace(text=fake_json)
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.models = FakeModels()
+            self.auth_tokens = FakeAuthTokens()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    captured = {}
+    monkeypatch.setattr(main.genai, "Client", FakeClient)
+    monkeypatch.setattr(main, "_get_current_weather_summary", lambda *args, **kwargs: None)
+
+    completed = client.post(f"/v1/sessions/{session_id}/complete").json()
+    fact = completed["facts"][0]
+    assert fact["event_at"] == "2026-12-17T15:00"
+    assert fact["place"] == "한양병원"
+    fact_id = fact["fact_id"]
+
+    invalid = client.patch(f"/v1/memory-facts/{fact_id}", json={"event_at": "내일"})
+    assert invalid.status_code == 422
+
+    patched = client.patch(
+        f"/v1/memory-facts/{fact_id}",
+        json={"event_at": "2026-12-18 09:30", "place": "서울대병원"},
+    )
+    assert patched.status_code == 200
+    assert patched.json()["event_at"] == "2026-12-18T09:30"
+    assert patched.json()["place"] == "서울대병원"
+
+    res_token = client.post("/v1/live-tokens")
+    assert res_token.status_code == 200
+    instruction = captured["config"].live_connect_constraints.config.system_instruction
+    assert "2026-12-18T09:30 · 서울대병원" in instruction
+
+    cleared = client.patch(
+        f"/v1/memory-facts/{fact_id}",
+        json={"event_at": "", "place": ""},
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["event_at"] is None
+    assert cleared.json()["place"] is None
+
+
+def test_schedule_remind_computes_relative_timing_for_today_and_tomorrow():
+    now = datetime(2026, 12, 17, 8, 0)
+    instruction = prompts.build_live_system_instruction(
+        summaries=["어제 주민센터 약속을 말씀하심."],
+        memory_facts=[
+            {
+                "category": "schedule",
+                "status": "예정",
+                "content": "내일 오전 10시 주민센터 방문",
+                "event_at": "2026-12-17T10:00",
+                "place": "주민센터",
+            },
+            {
+                "category": "schedule",
+                "status": "예정",
+                "content": "모레 치과 검진",
+                "event_at": "2026-12-18T14:00",
+                "place": "치과",
+            },
+        ],
+        current_time=now,
+    )
+    assert "(오늘 · 약 2시간 뒤 · 2026-12-17T10:00 · 주민센터)" in instruction
+    assert "(내일 · 2026-12-18T14:00 · 치과)" in instruction
+    assert "오늘 예정된 일정(특히 곧 다가오는 일정)은 첫 인사나 대화 초반에 자연스럽게 챙겨 알려 드리세요" in instruction
+
+
+def test_routine_crud_weekday_validation_and_manual_toggle(tmp_path, monkeypatch):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    client = TestClient(main.app)
+
+    assert client.post("/v1/routines", json={"title": "   "}).status_code == 422
+    assert client.post("/v1/routines", json={"title": "운동", "weekdays": []}).status_code == 422
+    assert client.post("/v1/routines", json={"title": "운동", "weekdays": [7]}).status_code == 422
+
+    created = client.post(
+        "/v1/routines",
+        json={"title": "혈압약 복용", "time_of_day": "아침", "weekdays": [2, 0, 4, 0]},
+    )
+    assert created.status_code == 201
+    routine = created.json()
+    assert routine["weekdays"] == [0, 2, 4]
+    assert routine["enabled"] is True
+    assert routine["completed_today"] is False
+
+    patched = client.patch(
+        f"/v1/routines/{routine['routine_id']}",
+        json={"title": "아침 혈압약", "completed_today": True, "weekdays": [1, 3, 5]},
+    )
+    assert patched.status_code == 200
+    assert patched.json()["title"] == "아침 혈압약"
+    assert patched.json()["weekdays"] == [1, 3, 5]
+    assert patched.json()["completed_today"] is True
+
+    paused = client.patch(
+        f"/v1/routines/{routine['routine_id']}",
+        json={"enabled": False, "completed_today": False},
+    )
+    assert paused.status_code == 200
+    assert paused.json()["enabled"] is False
+    assert paused.json()["completed_today"] is False
+
+    assert client.delete(f"/v1/routines/{routine['routine_id']}").json() == {"deleted": True}
+    assert client.delete(f"/v1/routines/{routine['routine_id']}").status_code == 404
+
+
+def test_due_routines_filter_by_weekday_time_slot_and_live_token_injection(tmp_path, monkeypatch):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
+    client = TestClient(main.app)
+
+    wednesday_morning = datetime(2026, 12, 16, 8, 30)  # weekday == 2 (Wed)
+    r_due = storage.create_routine("혈압약 복용", "아침", [2, 4], today_str="2026-12-16")
+    storage.create_routine("저녁 스트레칭", "저녁", [2], today_str="2026-12-16")
+    storage.create_routine("목요 경로당", "아침", [3], today_str="2026-12-16")
+
+    due = storage.list_due_routines(wednesday_morning)
+    assert [r["routine_id"] for r in due] == [r_due["routine_id"]]
+
+    storage.mark_routines_completed([r_due["routine_id"]], "2026-12-16")
+    assert storage.list_due_routines(wednesday_morning) == []
+
+    today_weekday = datetime.now().weekday()
+    client.post(
+        "/v1/routines",
+        json={"title": "물 한 잔 마시기", "time_of_day": "언제나", "weekdays": [today_weekday]},
+    )
+
+    captured = {}
+
+    class FakeAuthTokens:
+        def create(self, config):
+            captured["config"] = config
+            return SimpleNamespace(name="auth_tokens/fake-token")
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.auth_tokens = FakeAuthTokens()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(main.genai, "Client", FakeClient)
+    monkeypatch.setattr(main, "_get_current_weather_summary", lambda *args, **kwargs: None)
+
+    res = client.post("/v1/live-tokens")
+    assert res.status_code == 200
+    instruction = captured["config"].live_connect_constraints.config.system_instruction
+    assert "[오늘 챙길 루틴]" in instruction
+    assert "[언제나] 물 한 잔 마시기" in instruction
+
+
+def test_complete_session_marks_confirmed_routine_completed_today(tmp_path, monkeypatch):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
+    client = TestClient(main.app)
+
+    today_weekday = datetime.now().weekday()
+    routine = client.post(
+        "/v1/routines",
+        json={"title": "아침 혈압약", "time_of_day": "언제나", "weekdays": [today_weekday]},
+    ).json()
+
+    session_id = client.post("/v1/sessions").json()["session_id"]
+    client.put(
+        f"/v1/sessions/{session_id}/turns/1",
+        json={"user_text": "응 아침 혈압약 벌써 먹었어.", "assistant_text": "잘 챙기셨어요."},
+    )
+
+    captured = {}
+    fake_json = (
+        '{"summary":"아침 혈압약을 복용하셨음.",'
+        '"facts":[],"completed_routine_ids":["' + routine["routine_id"] + '"]}'
+    )
+
+    class FakeModels:
+        def generate_content(self, **kwargs):
+            captured["contents"] = kwargs["contents"]
+            return SimpleNamespace(text=fake_json)
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.models = FakeModels()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(main.genai, "Client", FakeClient)
+    completed = client.post(f"/v1/sessions/{session_id}/complete")
+    assert completed.status_code == 200
+    assert routine["routine_id"] in captured["contents"]
+    assert completed.json()["completed_routine_ids"] == [routine["routine_id"]]
+
+    listed = client.get("/v1/routines").json()["routines"]
+    assert listed[0]["completed_today"] is True
+
+
+def test_upcoming_today_routines_injected_separately_from_due_routines(tmp_path, monkeypatch):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    wednesday_afternoon = datetime(2026, 12, 16, 15, 45)
+    r_lunch = storage.create_routine("점심 약 챙기기", "점심", [2], today_str="2026-12-16")
+    r_evening = storage.create_routine("저녁 산책", "저녁", [2], today_str="2026-12-16")
+
+    due = storage.list_due_routines(wednesday_afternoon)
+    upcoming = storage.list_upcoming_today_routines(wednesday_afternoon)
+    assert [r["routine_id"] for r in due] == [r_lunch["routine_id"]]
+    assert [r["routine_id"] for r in upcoming] == [r_evening["routine_id"]]
+
+    instruction = prompts.build_live_system_instruction(
+        summaries=[],
+        current_time=wednesday_afternoon,
+        due_routines=due,
+        upcoming_routines=upcoming,
+    )
+    assert "[오늘 챙길 루틴]" in instruction
+    assert "[점심] 점심 약 챙기기" in instruction
+    assert "[오늘 이따가 예정된 루틴]" in instruction
+    assert "[저녁] 저녁 산책" in instruction
+    assert "매 턴 반복하지 마세요" in instruction
+
+    upcoming_only_instruction = prompts.build_live_system_instruction(
+        summaries=[],
+        current_time=wednesday_afternoon,
+        due_routines=[],
+        upcoming_routines=upcoming,
+        family_notes=[],
+    )
+    assert "첫 인사에서" in upcoming_only_instruction
+
+
+def test_live_token_omits_completed_routines_and_completed_meal_medication_facts(tmp_path, monkeypatch):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
+    client = TestClient(main.app)
+
+    today_weekday = datetime.now().weekday()
+    done_routine = client.post(
+        "/v1/routines",
+        json={"title": "점심 약", "time_of_day": "언제나", "weekdays": [today_weekday]},
+    ).json()
+    client.patch(f"/v1/routines/{done_routine['routine_id']}", json={"completed_today": True})
+
+    sid = client.post("/v1/sessions").json()["session_id"]
+    storage.upsert_memory_facts(
+        sid,
+        [
+            {"category": "medication", "fact_key": "점심_약", "content": "오늘 점심 약을 챙겨 먹음", "status": "완료"},
+            {"category": "preference", "fact_key": "선호_음식", "content": "김치전을 좋아하심", "status": "완료"},
+            {"category": "schedule", "fact_key": "한양병원_방문", "content": "내일 한양병원 방문", "status": "예정", "place": "한양병원"},
+        ],
+    )
+    assert len(client.get("/v1/memory-facts").json()["facts"]) == 3
+
+    captured = {}
+
+    class FakeAuthTokens:
+        def create(self, config):
+            captured["config"] = config
+            return SimpleNamespace(name="auth_tokens/fake-token")
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.auth_tokens = FakeAuthTokens()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(main.genai, "Client", FakeClient)
+    monkeypatch.setattr(main, "_get_current_weather_summary", lambda *args, **kwargs: None)
+
+    res = client.post("/v1/live-tokens")
+    assert res.status_code == 200
+    instruction = captured["config"].live_connect_constraints.config.system_instruction
+    assert "점심 약" not in instruction
+    assert "[오늘 이미 완료한 루틴]" not in instruction
+    assert "김치전을 좋아하심" in instruction
+    assert "내일 한양병원 방문" in instruction

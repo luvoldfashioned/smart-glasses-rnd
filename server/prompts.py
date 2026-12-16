@@ -30,6 +30,7 @@ LIVE_COMPANION_SYSTEM_PROMPT = (
     "상대는 한 분의 어르신이므로 '여러분'이나 '당신' 대신 '어르신'으로만 부르세요. "
     "확인하지 않은 사실, 기억에 없는 약속, 복약 완료, 보호자에게 전달했다는 사실을 지어내지 마세요. 제공되지 않은 정보는 추측하지 말고 솔직히 모른다고 말하세요. "
     "어르신이 대화를 마치고 싶어 하거나 식사·외출·휴식·방문자 등으로 자리를 비워야 함을 분명히 밝히면 따뜻한 작별 인사를 한 문장 말하고 end_conversation 도구를 호출하세요. 단순한 침묵이나 잠깐의 고민에는 호출하지 마세요. "
+    "같은 대화 안에서는 이미 한 번 챙긴 루틴·일정·가족 메모를 매 턴 반복하지 마세요. "
     "내부 분류나 기록용 문구는 읽지 마세요."
 )
 
@@ -44,6 +45,8 @@ SESSION_ANALYSIS_SYSTEM_PROMPT = (
     "또한 대화에서 실제로 언급된 식사(meal), 복약(medication), 중요 일정·예약(schedule), 고정 선호(preference)만 facts 배열로 추출하세요. "
     "이미 수행한 진술만 status를 '완료'로, 앞으로 할 계획·예약은 '예정'으로, 불확실하거나 기억나지 않는 진술은 '미확인'으로 구분하세요. "
     "같은 주제는 정정 시 최신값으로 덮어쓸 수 있도록 일관된 짧은 fact_key(예: 치과_예약, 아침_식사, 혈압약, 좋아하는_음식)를 사용하세요. "
+    "일정·식사·복약 등에서 구체적인 날짜나 시간이 언급되면 기준 날짜와 요일을 바탕으로 상대 표현(오늘·내일·모레·다음 주 등)을 계산해 event_at(YYYY-MM-DDTHH:MM 또는 날짜만 알면 YYYY-MM-DD)에 기록하고, 구체적인 장소가 언급되면 place에 기록하세요. 대화에 없는 날짜·시간·장소는 추측하지 말고 null로 두세요. "
+    "오늘 미완료 루틴 목록이 함께 제공된 경우, 대화에서 어르신이 해당 루틴을 오늘 이미 마쳤다고 분명히 확인한 항목만 그 ID를 completed_routine_ids에 포함하세요. "
     "대화에 없는 사실이나 추측은 절대 추출하지 마세요."
 )
 
@@ -60,11 +63,55 @@ class ExtractedFact(BaseModel):
     fact_key: str = Field(description="같은 주제 덮어쓰기용 짧은 식별 키 (예: 치과_예약, 혈압약)")
     content: str = Field(description="한국어 한 줄 사실 내용")
     status: Literal["완료", "예정", "미확인"] = Field(description="완료/예정/미확인 구분")
+    event_at: str | None = Field(
+        default=None,
+        description="구체적 일시 (YYYY-MM-DDTHH:MM 또는 날짜만 알면 YYYY-MM-DD, 없으면 null)",
+    )
+    place: str | None = Field(
+        default=None,
+        description="구체적 장소 (예: 한양병원, 주민센터, 없으면 null)",
+    )
 
 
 class SessionAnalysis(BaseModel):
     summary: str = Field(description="한국어 1~2문장 대화 요약")
     facts: list[ExtractedFact] = Field(default_factory=list)
+    completed_routine_ids: list[str] = Field(
+        default_factory=list,
+        description="이번 대화에서 어르신이 오늘 완료했다고 확인한 루틴 ID 목록",
+    )
+
+
+def _describe_event_timing(event_at: str | None, current_time: datetime | None) -> str | None:
+    if not event_at or current_time is None:
+        return None
+    try:
+        target_date = datetime.fromisoformat(event_at[:10]).date()
+    except ValueError:
+        return None
+    delta_days = (target_date - current_time.date()).days
+    if delta_days < 0:
+        return "일정 지남"
+    if delta_days == 0:
+        if len(event_at) > 10:
+            try:
+                target_dt = datetime.fromisoformat(event_at)
+            except ValueError:
+                return "오늘"
+            diff_minutes = int((target_dt - current_time).total_seconds() // 60)
+            if diff_minutes < -15:
+                return "오늘 · 지남"
+            if diff_minutes <= 15:
+                return "오늘 · 곧 시작"
+            if diff_minutes < 60:
+                return f"오늘 · 약 {diff_minutes}분 뒤"
+            return f"오늘 · 약 {max(1, round(diff_minutes / 60))}시간 뒤"
+        return "오늘"
+    if delta_days == 1:
+        return "내일"
+    if delta_days == 2:
+        return "모레"
+    return f"{delta_days}일 뒤"
 
 FIRST_MEETING_GREETING_INSTRUCTION = (
     "[첫 인사 안내]\n"
@@ -79,6 +126,8 @@ def build_live_system_instruction(
     memory_facts: list[dict] | None = None,
     current_time: datetime | None = None,
     current_weather: str | None = None,
+    due_routines: list[dict] | None = None,
+    upcoming_routines: list[dict] | None = None,
 ) -> str:
     prompt = LIVE_COMPANION_SYSTEM_PROMPT
     if current_time is not None:
@@ -104,18 +153,61 @@ def build_live_system_instruction(
             f"[이전 대화 기억]\n최근 세션부터 시간 역순입니다.\n{memory_lines}\n"
             "같은 예약에 명시적인 변경이 있으면 가장 최근에 확인된 값으로 답하세요. "
             "예전 시간이 여러 번 나와도 변경 전 값입니다. 단순 질문은 변경으로 해석하지 마세요. "
-            "어느 예약인지 또는 변경값이 불분명하면 짧게 되물으세요."
+            "어느 예약인지 또는 변경값이 불분명하면 짧게 되물으세요. "
+            "이미 끝난 식사·복약 내용은 다시 확인하지 말고, 어르신의 관심사나 남은 일정·루틴 위주로 자연스럽게 대화를 이어가세요."
         )
     if memory_facts:
-        fact_lines = "\n".join(
-            f"{index}. [{FACT_CATEGORY_LABELS.get(fact.get('category', ''), fact.get('category', ''))}·{fact.get('status', '미확인')}] {fact['content']}"
-            for index, fact in enumerate(memory_facts, start=1)
-        )
+        formatted_facts = []
+        for index, fact in enumerate(memory_facts, start=1):
+            timing_label = (
+                _describe_event_timing(fact.get("event_at"), current_time)
+                if fact.get("status") == "예정"
+                else None
+            )
+            meta_parts = [
+                part
+                for part in (timing_label, fact.get("event_at"), fact.get("place"))
+                if part
+            ]
+            meta_suffix = f" ({' · '.join(meta_parts)})" if meta_parts else ""
+            label = FACT_CATEGORY_LABELS.get(fact.get("category", ""), fact.get("category", ""))
+            status = fact.get("status", "미확인")
+            formatted_facts.append(f"{index}. [{label}·{status}] {fact['content']}{meta_suffix}")
+        fact_lines = "\n".join(formatted_facts)
         base = (
             f"{base}\n\n"
             f"[중요 기억·일정]\n이전 대화에서 어르신이 직접 말씀하신 식사·복약·중요 일정·고정 선호 기록입니다.\n{fact_lines}\n"
             "복약이나 식사의 '예정'·'미확인' 상태를 이미 '완료'했다고 단정하지 말고, 필요 시 부드럽게 확인하세요. "
+            "이미 상태가 '완료'로 기록된 오늘의 식사·복약·일정은 이미 마친 일이므로 다시 했는지 되묻지 마세요. "
+            "오늘 예정된 일정(특히 곧 다가오는 일정)은 첫 인사나 대화 초반에 자연스럽게 챙겨 알려 드리세요. "
+            "내용 문구에 '내일·오늘' 같은 예전 표현이 남아 있더라도 반드시 괄호 안의 계산된 일시(오늘 · 약 N시간 뒤 등)를 기준으로 안내하세요. "
             "이 기록은 이전 대화에서 어르신이 직접 말씀하신 내용이므로 가족이 알려줬다고 바꾸어 말하지 마세요."
+        )
+    if due_routines:
+        routine_lines = "\n".join(
+            f"{index}. [{routine.get('time_of_day', '언제나')}] {routine['title']}"
+            for index, routine in enumerate(due_routines, start=1)
+        )
+        base = (
+            f"{base}\n\n"
+            f"[오늘 챙길 루틴]\n보호자가 설정해 둔 오늘 아직 확인되지 않은 일상 루틴입니다.\n{routine_lines}\n"
+            "첫 인사나 대화 초반에 부담스럽지 않게 한 가지씩 챙겼는지 자연스럽게 여쭤보세요. "
+            "어르신이 이미 마쳤다고 답하면 칭찬하며 넘어가고, 아직 안 했다면 부드럽게 챙겨 드리세요."
+        )
+    if upcoming_routines:
+        upcoming_lines = "\n".join(
+            f"{index}. [{routine.get('time_of_day', '언제나')}] {routine['title']}"
+            for index, routine in enumerate(upcoming_routines, start=1)
+        )
+        upcoming_guide = (
+            "이미 마쳤는지 재촉하지 말고, 첫 인사에서 '이따 저녁에 ~도 예정돼 있어요'처럼 한 번 자연스럽게 챙겨 알려 드리세요."
+            if not due_routines and not family_notes
+            else "이미 마쳤는지 재촉하지 말고, 대화 흐름에서 '이따 저녁에 ~도 예정돼 있어요'처럼 가볍게 미리 챙겨 드리거나 오늘 남은 할 일을 물으면 함께 안내하세요."
+        )
+        base = (
+            f"{base}\n\n"
+            f"[오늘 이따가 예정된 루틴]\n오늘 아직 시간대가 되지 않은 예정 루틴입니다.\n{upcoming_lines}\n"
+            f"{upcoming_guide}"
         )
     if family_notes:
         note_lines = "\n".join(

@@ -19,6 +19,7 @@ from prompts import (
     SENIOR_COMPANION_SYSTEM_PROMPT,
     SESSION_ANALYSIS_SYSTEM_PROMPT,
     SessionAnalysis,
+    WEEKDAY_LABELS_KO,
     build_live_system_instruction,
 )
 
@@ -157,6 +158,23 @@ class FamilyNoteCreateRequest(BaseModel):
 class MemoryFactUpdateRequest(BaseModel):
     content: str | None = None
     status: Literal["완료", "예정", "미확인"] | None = None
+    event_at: str | None = None
+    place: str | None = None
+
+
+class RoutineCreateRequest(BaseModel):
+    title: str
+    time_of_day: Literal["아침", "점심", "저녁", "언제나"] = "언제나"
+    weekdays: list[int] = [0, 1, 2, 3, 4, 5, 6]
+    enabled: bool = True
+
+
+class RoutineUpdateRequest(BaseModel):
+    title: str | None = None
+    time_of_day: Literal["아침", "점심", "저녁", "언제나"] | None = None
+    weekdays: list[int] | None = None
+    enabled: bool | None = None
+    completed_today: bool | None = None
 
 
 def _fallback_summary(turns: list[dict]) -> str:
@@ -172,17 +190,25 @@ def _fallback_summary(turns: list[dict]) -> str:
 def _analyze_turns(
     turns: list[dict],
     existing_keys: list[str] | None = None,
-) -> tuple[str, list[dict]]:
+    pending_routines: list[dict] | None = None,
+) -> tuple[str, list[dict], list[str]]:
     if not turns:
-        return "", []
+        return "", [], []
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key or api_key == "your_api_key_here":
-        return _fallback_summary(turns), []
+        return _fallback_summary(turns), [], []
 
-    context_lines = [f"기준 날짜: {datetime.now().strftime('%Y-%m-%d')}"]
+    now = datetime.now()
+    context_lines = [f"기준 날짜: {now.strftime('%Y-%m-%d')} ({WEEKDAY_LABELS_KO[now.weekday()]}요일)"]
     if existing_keys:
         context_lines.append(
             f"기존 fact_key 목록(같은 주제면 그대로 재사용): {', '.join(existing_keys)}"
+        )
+    if pending_routines:
+        context_lines.append("오늘 미완료 루틴 목록(대화에서 완료 확인 시 id만 completed_routine_ids에 포함):")
+        context_lines.extend(
+            f"- {r['routine_id']}: {r['title']} ({r['time_of_day']})"
+            for r in pending_routines
         )
     dialogue_text = "\n".join(
         context_lines
@@ -210,7 +236,7 @@ def _analyze_turns(
                 )
             parsed = SessionAnalysis.model_validate_json(result.text or "")
             summary = parsed.summary.strip() or _fallback_summary(turns)
-            return summary, [fact.model_dump() for fact in parsed.facts]
+            return summary, [fact.model_dump() for fact in parsed.facts], parsed.completed_routine_ids
         except (errors.APIError, RequestError, ValueError) as exc:
             code = getattr(exc, "code", None)
             logger.warning(
@@ -221,7 +247,7 @@ def _analyze_turns(
             )
             if attempt == 0:
                 time.sleep(0.5)
-    return _fallback_summary(turns), []
+    return _fallback_summary(turns), [], []
 
 
 @app.get("/health")
@@ -267,21 +293,33 @@ def complete_session(session_id: str, request: CompleteSessionRequest | None = N
     session = storage.get_session(session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="Session not found.")
+    now = datetime.now()
     if request and request.summary is not None:
         summary = request.summary.strip()
         extracted_facts: list[dict] = []
+        completed_routine_ids: list[str] = []
     else:
         existing_keys = [fact["fact_key"] for fact in storage.list_memory_facts(limit=20)]
-        summary, extracted_facts = _analyze_turns(session["turns"], existing_keys=existing_keys)
+        pending_routines = storage.list_today_pending_routines(now.date())
+        summary, extracted_facts, completed_routine_ids = _analyze_turns(
+            session["turns"],
+            existing_keys=existing_keys,
+            pending_routines=pending_routines,
+        )
     result = storage.complete_session(session_id, summary)
     saved_facts = (
         storage.upsert_memory_facts(session_id, extracted_facts)
         if extracted_facts
         else []
     )
+    marked_routines = (
+        storage.mark_routines_completed(completed_routine_ids, now.strftime("%Y-%m-%d"))
+        if completed_routine_ids
+        else []
+    )
     if any(t["turn_no"] >= 1 for t in session["turns"]):
         storage.mark_family_notes_delivered_before(session["started_at"])
-    return {**result, "facts": saved_facts}
+    return {**result, "facts": saved_facts, "completed_routine_ids": marked_routines}
 
 
 @app.delete("/v1/sessions/{session_id}")
@@ -332,7 +370,25 @@ def update_memory_fact(fact_id: str, request: MemoryFactUpdateRequest):
         cleaned_content = request.content.strip()
         if not cleaned_content:
             raise HTTPException(status_code=422, detail="content must not be empty.")
-    fact = storage.update_memory_fact(fact_id, content=cleaned_content, status=request.status)
+    next_event_at: str | None | object = storage._UNSET
+    if "event_at" in request.model_fields_set:
+        try:
+            next_event_at = storage.normalize_event_at(request.event_at)
+        except ValueError:
+            raise HTTPException(
+                status_code=422,
+                detail="event_at must be YYYY-MM-DD or YYYY-MM-DDTHH:MM.",
+            ) from None
+    next_place: str | None | object = storage._UNSET
+    if "place" in request.model_fields_set:
+        next_place = storage._normalize_optional_text(request.place)
+    fact = storage.update_memory_fact(
+        fact_id,
+        content=cleaned_content,
+        status=request.status,
+        event_at=next_event_at,
+        place=next_place,
+    )
     if fact is None:
         raise HTTPException(status_code=404, detail="Memory fact not found.")
     return fact
@@ -342,6 +398,80 @@ def update_memory_fact(fact_id: str, request: MemoryFactUpdateRequest):
 def delete_memory_fact(fact_id: str):
     if not storage.delete_memory_fact(fact_id):
         raise HTTPException(status_code=404, detail="Memory fact not found.")
+    return {"deleted": True}
+
+
+@app.get("/v1/routines")
+def list_routines():
+    return {"routines": storage.list_routines()}
+
+
+@app.post("/v1/routines", status_code=201)
+def create_routine(request: RoutineCreateRequest):
+    title = request.title.strip()
+    if not title:
+        raise HTTPException(status_code=422, detail="title must not be empty.")
+    try:
+        return storage.create_routine(
+            title=title,
+            time_of_day=request.time_of_day,
+            weekdays=request.weekdays,
+            enabled=request.enabled,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+
+
+@app.patch("/v1/routines/{routine_id}")
+def update_routine(routine_id: str, request: RoutineUpdateRequest):
+    next_title: str | object = storage._UNSET
+    if "title" in request.model_fields_set:
+        if request.title is None or not request.title.strip():
+            raise HTTPException(status_code=422, detail="title must not be empty.")
+        next_title = request.title.strip()
+    next_slot: str | object = storage._UNSET
+    if "time_of_day" in request.model_fields_set:
+        if request.time_of_day is None:
+            raise HTTPException(status_code=422, detail="time_of_day must not be null.")
+        next_slot = request.time_of_day
+    next_weekdays: list[int] | object = storage._UNSET
+    if "weekdays" in request.model_fields_set:
+        if request.weekdays is None:
+            raise HTTPException(status_code=422, detail="weekdays must not be empty.")
+        try:
+            next_weekdays = storage.normalize_weekdays(request.weekdays)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+    next_enabled: bool | object = storage._UNSET
+    if "enabled" in request.model_fields_set:
+        if request.enabled is None:
+            raise HTTPException(status_code=422, detail="enabled must not be null.")
+        next_enabled = request.enabled
+    next_completed: bool | object = storage._UNSET
+    if "completed_today" in request.model_fields_set:
+        if request.completed_today is None:
+            raise HTTPException(status_code=422, detail="completed_today must not be null.")
+        next_completed = request.completed_today
+    try:
+        routine = storage.update_routine(
+            routine_id,
+            title=next_title,
+            time_of_day=next_slot,
+            weekdays=next_weekdays,
+            enabled=next_enabled,
+            completed_today=next_completed,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    if routine is None:
+        raise HTTPException(status_code=404, detail="Routine not found.")
+    return routine
+
+
+@app.delete("/v1/routines/{routine_id}")
+def delete_routine(routine_id: str):
+    if not storage.delete_routine(routine_id):
+        raise HTTPException(status_code=404, detail="Routine not found.")
     return {"deleted": True}
 
 
@@ -357,14 +487,23 @@ def create_live_token(
     if not api_key or api_key == "your_api_key_here":
         raise HTTPException(status_code=503, detail="GEMINI_API_KEY is not configured.")
 
+    now = datetime.now()
     pending_notes = storage.list_family_notes(include_delivered=False, limit=3)
-    memory_facts = storage.list_memory_facts(limit=10)
+    memory_facts = [
+        fact
+        for fact in storage.list_memory_facts(limit=10)
+        if not (fact.get("category") in ("meal", "medication") and fact.get("status") == "완료")
+    ]
+    due_routines = storage.list_due_routines(now)
+    upcoming_routines = storage.list_upcoming_today_routines(now)
     system_instruction = build_live_system_instruction(
         storage.get_recent_summaries(limit=3),
         family_notes=pending_notes,
         memory_facts=memory_facts,
-        current_time=datetime.now(),
+        current_time=now,
         current_weather=_get_current_weather_summary(lat=lat, lon=lon, city=city),
+        due_routines=due_routines,
+        upcoming_routines=upcoming_routines,
     )
 
     try:

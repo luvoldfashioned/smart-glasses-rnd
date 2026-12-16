@@ -1,11 +1,90 @@
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import os
 from pathlib import Path
+import re
 import sqlite3
 from uuid import uuid4
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parent / "ssudam.db"
+_UNSET = object()
+_EVENT_AT_RE = re.compile(r"\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2})?")
+ROUTINE_TIME_SLOTS = ("아침", "점심", "저녁", "언제나")
+_ROUTINE_TIME_ORDER = {"아침": 0, "점심": 1, "저녁": 2, "언제나": 3}
+
+
+def normalize_weekdays(weekdays: list[int] | None) -> list[int]:
+    if weekdays is None:
+        return [0, 1, 2, 3, 4, 5, 6]
+    cleaned: set[int] = set()
+    for day in weekdays:
+        if isinstance(day, bool) or not isinstance(day, int) or day < 0 or day > 6:
+            raise ValueError("weekdays must contain integers from 0 to 6.")
+        cleaned.add(day)
+    if not cleaned:
+        raise ValueError("weekdays must not be empty.")
+    return sorted(cleaned)
+
+
+def _serialize_weekdays(days: list[int]) -> str:
+    return ",".join(str(d) for d in days)
+
+
+def _parse_weekdays(raw: str) -> list[int]:
+    return [int(part) for part in raw.split(",") if part.strip().isdigit()]
+
+
+def _is_time_slot_due(time_of_day: str, hour: int) -> bool:
+    if time_of_day == "아침":
+        return 5 <= hour < 15
+    if time_of_day == "점심":
+        return 11 <= hour < 17
+    if time_of_day == "저녁":
+        return 17 <= hour <= 23
+    return True
+
+
+def _is_time_slot_upcoming(time_of_day: str, hour: int) -> bool:
+    if time_of_day == "아침":
+        return hour < 5
+    if time_of_day == "점심":
+        return hour < 11
+    if time_of_day == "저녁":
+        return hour < 17
+    return False
+
+
+def _row_to_routine(row: sqlite3.Row, today_str: str) -> dict:
+    last_completed = row["last_completed_date"]
+    return {
+        "routine_id": row["id"],
+        "title": row["title"],
+        "time_of_day": row["time_of_day"],
+        "weekdays": _parse_weekdays(row["weekdays"]),
+        "enabled": bool(row["enabled"]),
+        "last_completed_date": last_completed,
+        "completed_today": last_completed == today_str,
+        "created_at": row["created_at"],
+    }
+
+
+def _normalize_optional_text(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    return cleaned or None
+
+
+def normalize_event_at(value: str | None) -> str | None:
+    cleaned = _normalize_optional_text(value)
+    if cleaned is None:
+        return None
+    if len(cleaned) == 16 and cleaned[10] == " ":
+        cleaned = f"{cleaned[:10]}T{cleaned[11:]}"
+    if not _EVENT_AT_RE.fullmatch(cleaned):
+        raise ValueError("Invalid event_at format.")
+    datetime.fromisoformat(cleaned)
+    return cleaned
 
 
 def get_db_path() -> Path:
@@ -64,9 +143,32 @@ def init_db(db_path: Path | None = None) -> None:
                 fact_key TEXT NOT NULL,
                 content TEXT NOT NULL,
                 status TEXT NOT NULL DEFAULT '미확인',
+                event_at TEXT,
+                place TEXT,
                 updated_at TEXT NOT NULL,
                 UNIQUE(category, fact_key),
                 FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+            )
+            """
+        )
+        existing_columns = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(memory_facts)").fetchall()
+        }
+        if "event_at" not in existing_columns:
+            conn.execute("ALTER TABLE memory_facts ADD COLUMN event_at TEXT")
+        if "place" not in existing_columns:
+            conn.execute("ALTER TABLE memory_facts ADD COLUMN place TEXT")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS routines (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                time_of_day TEXT NOT NULL DEFAULT '언제나',
+                weekdays TEXT NOT NULL DEFAULT '0,1,2,3,4,5,6',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                last_completed_date TEXT,
+                created_at TEXT NOT NULL
             )
             """
         )
@@ -281,24 +383,31 @@ def upsert_memory_facts(
             fact_key = (fact.get("fact_key") or "").strip()
             content = (fact.get("content") or "").strip()
             status = (fact.get("status") or "미확인").strip() or "미확인"
+            place = _normalize_optional_text(fact.get("place"))
+            try:
+                event_at = normalize_event_at(fact.get("event_at"))
+            except ValueError:
+                event_at = None
             if not category or not fact_key or not content:
                 continue
             fact_id = str(uuid4())
             conn.execute(
                 """
-                INSERT INTO memory_facts (id, session_id, category, fact_key, content, status, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO memory_facts (id, session_id, category, fact_key, content, status, event_at, place, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(category, fact_key) DO UPDATE SET
                     session_id = excluded.session_id,
                     content = excluded.content,
                     status = excluded.status,
+                    event_at = COALESCE(excluded.event_at, memory_facts.event_at),
+                    place = COALESCE(excluded.place, memory_facts.place),
                     updated_at = excluded.updated_at
                 """,
-                (fact_id, session_id, category, fact_key, content, status, updated_at),
+                (fact_id, session_id, category, fact_key, content, status, event_at, place, updated_at),
             )
             row = conn.execute(
                 """
-                SELECT id AS fact_id, session_id, category, fact_key, content, status, updated_at
+                SELECT id AS fact_id, session_id, category, fact_key, content, status, event_at, place, updated_at
                 FROM memory_facts
                 WHERE category = ? AND fact_key = ?
                 """,
@@ -320,9 +429,20 @@ def list_memory_facts(
     with closing(_connect(db_path)) as conn:
         rows = conn.execute(
             f"""
-            SELECT id AS fact_id, session_id, category, fact_key, content, status, updated_at
+            SELECT id AS fact_id, session_id, category, fact_key, content, status, event_at, place, updated_at
             FROM memory_facts
-            {where_clause}ORDER BY updated_at DESC
+            {where_clause}ORDER BY
+                CASE
+                    WHEN status = '예정' AND event_at IS NOT NULL AND event_at != '' THEN 0
+                    WHEN status = '미확인' THEN 1
+                    WHEN status = '예정' THEN 2
+                    ELSE 3
+                END ASC,
+                CASE
+                    WHEN status = '예정' AND event_at IS NOT NULL AND event_at != '' THEN event_at
+                    ELSE ''
+                END ASC,
+                updated_at DESC
             LIMIT ?
             """,
             params,
@@ -357,29 +477,222 @@ def update_memory_fact(
     fact_id: str,
     content: str | None = None,
     status: str | None = None,
+    event_at: str | None | object = _UNSET,
+    place: str | None | object = _UNSET,
     db_path: Path | None = None,
 ) -> dict | None:
     init_db(db_path)
     updated_at = datetime.now(timezone.utc).isoformat()
     with closing(_connect(db_path)) as conn, conn:
         existing = conn.execute(
-            "SELECT content, status FROM memory_facts WHERE id = ?",
+            "SELECT content, status, event_at, place FROM memory_facts WHERE id = ?",
             (fact_id,),
         ).fetchone()
         if existing is None:
             return None
         next_content = content if content is not None else existing["content"]
         next_status = status if status is not None else existing["status"]
+        next_event_at = existing["event_at"] if event_at is _UNSET else event_at
+        next_place = existing["place"] if place is _UNSET else place
         conn.execute(
-            "UPDATE memory_facts SET content = ?, status = ?, updated_at = ? WHERE id = ?",
-            (next_content, next_status, updated_at, fact_id),
+            """
+            UPDATE memory_facts
+            SET content = ?, status = ?, event_at = ?, place = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (next_content, next_status, next_event_at, next_place, updated_at, fact_id),
         )
         row = conn.execute(
             """
-            SELECT id AS fact_id, session_id, category, fact_key, content, status, updated_at
+            SELECT id AS fact_id, session_id, category, fact_key, content, status, event_at, place, updated_at
             FROM memory_facts
             WHERE id = ?
             """,
             (fact_id,),
         ).fetchone()
     return dict(row) if row is not None else None
+
+
+def create_routine(
+    title: str,
+    time_of_day: str = "언제나",
+    weekdays: list[int] | None = None,
+    enabled: bool = True,
+    today_str: str | None = None,
+    db_path: Path | None = None,
+) -> dict:
+    init_db(db_path)
+    normalized_days = normalize_weekdays(weekdays)
+    if time_of_day not in ROUTINE_TIME_SLOTS:
+        raise ValueError("Invalid time_of_day.")
+    routine_id = str(uuid4())
+    created_at = datetime.now(timezone.utc).isoformat()
+    today_label = today_str or datetime.now().strftime("%Y-%m-%d")
+    with closing(_connect(db_path)) as conn, conn:
+        conn.execute(
+            """
+            INSERT INTO routines (id, title, time_of_day, weekdays, enabled, last_completed_date, created_at)
+            VALUES (?, ?, ?, ?, ?, NULL, ?)
+            """,
+            (routine_id, title, time_of_day, _serialize_weekdays(normalized_days), int(enabled), created_at),
+        )
+        row = conn.execute(
+            """
+            SELECT id, title, time_of_day, weekdays, enabled, last_completed_date, created_at
+            FROM routines
+            WHERE id = ?
+            """,
+            (routine_id,),
+        ).fetchone()
+    return _row_to_routine(row, today_label)
+
+
+def list_routines(
+    today_str: str | None = None,
+    enabled_only: bool = False,
+    db_path: Path | None = None,
+) -> list[dict]:
+    init_db(db_path)
+    today_label = today_str or datetime.now().strftime("%Y-%m-%d")
+    where_clause = "WHERE enabled = 1 " if enabled_only else ""
+    with closing(_connect(db_path)) as conn:
+        rows = conn.execute(
+            f"""
+            SELECT id, title, time_of_day, weekdays, enabled, last_completed_date, created_at
+            FROM routines
+            {where_clause}ORDER BY enabled DESC, created_at ASC
+            """
+        ).fetchall()
+    items = [_row_to_routine(row, today_label) for row in rows]
+    items.sort(key=lambda r: (not r["enabled"], _ROUTINE_TIME_ORDER.get(r["time_of_day"], 9), r["created_at"]))
+    return items
+
+
+def list_due_routines(now: datetime, db_path: Path | None = None) -> list[dict]:
+    today_label = now.strftime("%Y-%m-%d")
+    weekday = now.weekday()
+    return [
+        item
+        for item in list_routines(today_str=today_label, enabled_only=True, db_path=db_path)
+        if weekday in item["weekdays"]
+        and not item["completed_today"]
+        and _is_time_slot_due(item["time_of_day"], now.hour)
+    ]
+
+
+def list_upcoming_today_routines(now: datetime, db_path: Path | None = None) -> list[dict]:
+    today_label = now.strftime("%Y-%m-%d")
+    weekday = now.weekday()
+    return [
+        item
+        for item in list_routines(today_str=today_label, enabled_only=True, db_path=db_path)
+        if weekday in item["weekdays"]
+        and not item["completed_today"]
+        and _is_time_slot_upcoming(item["time_of_day"], now.hour)
+    ]
+
+
+def list_completed_today_routines(now: datetime, db_path: Path | None = None) -> list[dict]:
+    today_label = now.strftime("%Y-%m-%d")
+    weekday = now.weekday()
+    return [
+        item
+        for item in list_routines(today_str=today_label, enabled_only=True, db_path=db_path)
+        if weekday in item["weekdays"] and item["completed_today"]
+    ]
+
+
+def list_today_pending_routines(today_date: date, db_path: Path | None = None) -> list[dict]:
+    today_label = today_date.strftime("%Y-%m-%d")
+    weekday = today_date.weekday()
+    return [
+        item
+        for item in list_routines(today_str=today_label, enabled_only=True, db_path=db_path)
+        if weekday in item["weekdays"] and not item["completed_today"]
+    ]
+
+
+def update_routine(
+    routine_id: str,
+    title: str | object = _UNSET,
+    time_of_day: str | object = _UNSET,
+    weekdays: list[int] | None | object = _UNSET,
+    enabled: bool | object = _UNSET,
+    completed_today: bool | object = _UNSET,
+    today_str: str | None = None,
+    db_path: Path | None = None,
+) -> dict | None:
+    init_db(db_path)
+    today_label = today_str or datetime.now().strftime("%Y-%m-%d")
+    with closing(_connect(db_path)) as conn, conn:
+        existing = conn.execute(
+            """
+            SELECT id, title, time_of_day, weekdays, enabled, last_completed_date, created_at
+            FROM routines
+            WHERE id = ?
+            """,
+            (routine_id,),
+        ).fetchone()
+        if existing is None:
+            return None
+        next_title = existing["title"] if title is _UNSET else str(title)
+        next_slot = existing["time_of_day"] if time_of_day is _UNSET else str(time_of_day)
+        if next_slot not in ROUTINE_TIME_SLOTS:
+            raise ValueError("Invalid time_of_day.")
+        next_days = (
+            existing["weekdays"]
+            if weekdays is _UNSET
+            else _serialize_weekdays(normalize_weekdays(weekdays))
+        )
+        next_enabled = existing["enabled"] if enabled is _UNSET else int(bool(enabled))
+        if completed_today is _UNSET:
+            next_completed = existing["last_completed_date"]
+        elif completed_today:
+            next_completed = today_label
+        else:
+            next_completed = None
+        conn.execute(
+            """
+            UPDATE routines
+            SET title = ?, time_of_day = ?, weekdays = ?, enabled = ?, last_completed_date = ?
+            WHERE id = ?
+            """,
+            (next_title, next_slot, next_days, next_enabled, next_completed, routine_id),
+        )
+        row = conn.execute(
+            """
+            SELECT id, title, time_of_day, weekdays, enabled, last_completed_date, created_at
+            FROM routines
+            WHERE id = ?
+            """,
+            (routine_id,),
+        ).fetchone()
+    return _row_to_routine(row, today_label) if row is not None else None
+
+
+def mark_routines_completed(
+    routine_ids: list[str],
+    completed_date: str,
+    db_path: Path | None = None,
+) -> list[str]:
+    init_db(db_path)
+    cleaned_ids = [rid.strip() for rid in routine_ids if isinstance(rid, str) and rid.strip()]
+    if not cleaned_ids:
+        return []
+    marked: list[str] = []
+    with closing(_connect(db_path)) as conn, conn:
+        for rid in dict.fromkeys(cleaned_ids):
+            cursor = conn.execute(
+                "UPDATE routines SET last_completed_date = ? WHERE id = ?",
+                (completed_date, rid),
+            )
+            if cursor.rowcount > 0:
+                marked.append(rid)
+    return marked
+
+
+def delete_routine(routine_id: str, db_path: Path | None = None) -> bool:
+    init_db(db_path)
+    with closing(_connect(db_path)) as conn, conn:
+        cursor = conn.execute("DELETE FROM routines WHERE id = ?", (routine_id,))
+    return cursor.rowcount > 0
