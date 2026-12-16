@@ -45,7 +45,7 @@ internal suspend fun withLiveConnection(
     if (token.isBlank()) return@withContext "토큰 서버 응답에 토큰이 없습니다"
 
     val ready = CompletableDeferred<Boolean>()
-    val messages = Channel<JSONObject>(64)
+    val messages = Channel<JSONObject>(256)
     val request = Request.Builder()
         .url("wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained")
         .header("Authorization", "Token $token")

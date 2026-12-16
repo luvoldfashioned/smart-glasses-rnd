@@ -15,13 +15,14 @@ import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.WebSocket
@@ -136,22 +137,47 @@ internal suspend fun Context.runVoiceTurn(
     runVoiceTurnInSession(socket, messages, finishQuestion, onStatus, onRoute, onTranscript)
 }
 
+private const val OPENING_GREETING_PROMPT =
+    "어르신이 대화를 시작하셨습니다. 안내에 맞춰 자연스러운 한국어 한 문장으로 짧게 먼저 인사해 주세요."
+
+private suspend fun playOpeningGreeting(
+    socket: WebSocket,
+    messages: ReceiveChannel<JSONObject>,
+    device: AudioDeviceInfo,
+    onStatus: (String) -> Unit,
+    onTranscript: (String) -> Unit,
+) {
+    while (messages.tryReceive().isSuccess) Unit
+    onStatus("인사 준비 중...")
+    check(socket.sendPromptText(OPENING_GREETING_PROMPT)) { "인사 요청을 보내지 못했습니다" }
+    val reply = streamLiveReply(messages, device) {
+        onStatus("인사하는 중...")
+    }
+    if (reply.assistantText.isNotEmpty()) onTranscript("말벗: ${reply.assistantText}")
+}
+
 internal suspend fun Context.runVoiceSession(
     onTurnReady: (CompletableDeferred<Unit>) -> Unit,
     onStatus: (String) -> Unit,
     onRoute: (String) -> Unit,
     onTranscript: (String) -> Unit = {},
+    playStartChime: Boolean = true,
 ): String = withLiveConnection { socket, messages ->
     var outputDevice: AudioDeviceInfo? = null
+    var serverSessionId: String? = null
+    var recordedTurns = 0
     try {
         val device = acquireW610CommunicationDevice()
         outputDevice = device
-        playReadyChime(device)
+        serverSessionId = startServerSession()
+        if (playStartChime) playReadyChime(device)
+        playOpeningGreeting(socket, messages, device, onStatus, onTranscript)
         var turn = 1
         while (currentCoroutineContext().isActive) {
             while (messages.tryReceive().isSuccess) Unit
             val finishTurn = CompletableDeferred<Unit>()
             onTurnReady(finishTurn)
+            val currentTurn = turn
             runVoiceTurnInSession(
                 socket = socket,
                 messages = messages,
@@ -161,6 +187,12 @@ internal suspend fun Context.runVoiceSession(
                 onTranscript = onTranscript,
                 existingOutputDevice = device,
                 autoFinishQuestion = true,
+                onTurnRecorded = { userText, assistantText ->
+                    val sid = serverSessionId ?: return@runVoiceTurnInSession
+                    if (saveServerTurn(sid, currentTurn, userText, assistantText)) {
+                        recordedTurns += 1
+                    }
+                },
             )
             turn += 1
         }
@@ -174,6 +206,13 @@ internal suspend fun Context.runVoiceSession(
                 }
             }
             disableBluetoothMic()
+            serverSessionId?.let { sid ->
+                if (recordedTurns > 0) {
+                    completeServerSession(sid)
+                } else {
+                    deleteServerSession(sid)
+                }
+            }
         }
     }
 }
@@ -187,11 +226,12 @@ internal suspend fun Context.runVoiceTurnInSession(
     onTranscript: (String) -> Unit = {},
     existingOutputDevice: AudioDeviceInfo? = null,
     autoFinishQuestion: Boolean = false,
+    onTurnRecorded: (suspend (String, String) -> Unit)? = null,
 ): String = coroutineScope {
     val manageBluetooth = existingOutputDevice == null
+    var saveTurnJob: Job? = null
     try {
         val outputDevice = existingOutputDevice ?: acquireW610CommunicationDevice()
-        val pendingReply = async { receiveLiveReply(messages) }
         val routeDeadline = SystemClock.elapsedRealtime() + 1_000
         var routeReady = false
         var sentBytes = 0
@@ -255,11 +295,21 @@ internal suspend fun Context.runVoiceTurnInSession(
         check(sentBytes > 0) { "질문 음성을 보내지 못했습니다" }
         socket.finishQuestionAudio(addTrailingSilence = !autoFinishQuestion)
         val finishSentAt = SystemClock.elapsedRealtime()
+        Log.i("SsudamLive", "input sentMs=${sentBytes / 32} peak=$peak heardSpeech=$heardSpeech silence=${silenceMs}ms")
         onStatus("답변 기다리는 중...")
         onRoute("W610 입력 ${sentBytes / 32}ms · 최대 신호 $peak/32768")
-        val reply = withTimeoutOrNull(20_000) { pendingReply.await() }
-            ?: error("Gemini 음성 답변 대기 시간이 초과됐습니다")
-        val replyReadyAt = SystemClock.elapsedRealtime()
+        val reply = streamLiveReply(messages, outputDevice) { route ->
+            onStatus("답변 재생 중...")
+            val playStartAt = SystemClock.elapsedRealtime()
+            val finishMs = finishSentAt - speechEndAt
+            val firstAudioMs = playStartAt - finishSentAt
+            val afterDetectMs = playStartAt - speechEndAt
+            Log.i(
+                "SsudamLive",
+                "latency silence=${silenceMs}ms finish=${finishMs}ms firstAudio=${firstAudioMs}ms afterDetect=${afterDetectMs}ms"
+            )
+            onRoute("녹음·재생: ${formatAudioDevice(route)} · 지연 무음${silenceMs}+전송${finishMs}+첫소리${firstAudioMs}ms")
+        }
         val transcript = buildString {
             if (reply.userText.isNotEmpty()) append("나: ${reply.userText}")
             if (reply.assistantText.isNotEmpty()) {
@@ -268,21 +318,17 @@ internal suspend fun Context.runVoiceTurnInSession(
             }
         }
         if (transcript.isNotEmpty()) onTranscript(transcript)
-        onStatus("답변 재생 중...")
-        playLiveReply(reply.audio, outputDevice) { route ->
-            val playStartAt = SystemClock.elapsedRealtime()
-            val finishMs = finishSentAt - speechEndAt
-            val replyMs = replyReadyAt - finishSentAt
-            val playPrepMs = playStartAt - replyReadyAt
-            val afterDetectMs = playStartAt - speechEndAt
-            Log.i(
-                "SsudamLive",
-                "latency silence=${silenceMs}ms finish=${finishMs}ms reply=${replyMs}ms playPrep=${playPrepMs}ms afterDetect=${afterDetectMs}ms"
-            )
-            onRoute("녹음·재생: ${formatAudioDevice(route)} · 지연 무음${silenceMs}+전송${finishMs}+응답${replyMs}+준비${playPrepMs}ms")
+        if (onTurnRecorded != null && (reply.userText.isNotEmpty() || reply.assistantText.isNotEmpty())) {
+            // 답변 재생 지연을 늘리지 않기 위해 턴 저장을 병렬로 시작한다.
+            saveTurnJob = launch(NonCancellable) {
+                onTurnRecorded(reply.userText, reply.assistantText)
+            }
         }
         "한 턴 완료 · 마이크 해제"
     } finally {
+        withContext(NonCancellable) {
+            withTimeoutOrNull(5_000) { saveTurnJob?.join() }
+        }
         if (manageBluetooth) disableBluetoothMic()
     }
 }
