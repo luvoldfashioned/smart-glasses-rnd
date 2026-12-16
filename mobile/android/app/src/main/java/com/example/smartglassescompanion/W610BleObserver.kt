@@ -56,6 +56,9 @@ internal class W610BleObserver(
     private var livePcm: ByteArrayOutputStream? = null
     private var onLivePcm: ((BlePcm) -> Unit)? = null
     private val firstAudioSeen = AtomicBoolean(false)
+    @Volatile private var released = false
+    private var reconnectTask: ScheduledFuture<*>? = null
+    private var reconnectAttempt = 0
 
     @SuppressLint("MissingPermission")
     @Synchronized
@@ -222,7 +225,29 @@ internal class W610BleObserver(
     }
 
     @SuppressLint("MissingPermission")
+    @Synchronized
     fun start() {
+        if (released) return
+        reconnectTask?.cancel(false)
+        reconnectTask = null
+        reconnectAttempt = 0
+        startInternal(isRetry = false)
+    }
+
+    @SuppressLint("MissingPermission")
+    @Synchronized
+    fun reconnectNow() {
+        if (released) return
+        reconnectTask?.cancel(false)
+        reconnectTask = null
+        reconnectAttempt = 0
+        startInternal(isRetry = false)
+    }
+
+    @SuppressLint("MissingPermission")
+    @Synchronized
+    private fun startInternal(isRetry: Boolean) {
+        if (released) return
         val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter
         val device = adapter?.bondedDevices?.firstOrNull {
             it.name?.contains("W610", ignoreCase = true) == true
@@ -231,9 +256,45 @@ internal class W610BleObserver(
             onEvent("페어링된 W610 없음")
             return
         }
-        onEvent("W610 BLE 연결 중...")
-        Log.i(TAG, "Opus decoder: ${findOpusDecoderName() ?: "unavailable"}")
+        val previous = gatt
+        gatt = null
+        subscribedCount = 0
+        previous?.close()
+        if (!isRetry) {
+            Log.i(TAG, "Opus decoder: ${findOpusDecoderName() ?: "unavailable"}")
+            onEvent("W610 BLE 연결 중...")
+        } else {
+            Log.i(TAG, "BLE auto-reconnect attempt #$reconnectAttempt")
+        }
         gatt = device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+    }
+
+    @SuppressLint("MissingPermission")
+    @Synchronized
+    private fun handleDisconnected(closedGatt: BluetoothGatt, status: Int) {
+        if (gatt !== closedGatt) return
+        subscribedCount = 0
+        gatt = null
+        closedGatt.close()
+        liveCapture?.let(::discardLiveCapture)
+        if (released) return
+        if (reconnectAttempt < RECONNECT_DELAYS_SEC.size) {
+            val delaySec = RECONNECT_DELAYS_SEC[reconnectAttempt]
+            reconnectAttempt += 1
+            Log.w(TAG, "BLE disconnected (status=$status); retry #$reconnectAttempt in ${delaySec}s")
+            onEvent("BLE 연결 끊김 (status=$status) · ${delaySec}초 뒤 재연결")
+            reconnectTask?.cancel(false)
+            if (!captureTimer.isShutdown) {
+                reconnectTask = captureTimer.schedule(
+                    { startInternal(isRetry = true) },
+                    delaySec,
+                    TimeUnit.SECONDS,
+                )
+            }
+        } else {
+            Log.w(TAG, "BLE disconnected (status=$status); auto-reconnect paused")
+            onEvent("안경 연결 끊김 (status=$status)")
+        }
     }
 
     private fun findOpusDecoderName(): String? {
@@ -510,32 +571,41 @@ internal class W610BleObserver(
     @SuppressLint("MissingPermission")
     @Synchronized
     fun release() {
+        released = true
+        reconnectTask?.cancel(false)
+        reconnectTask = null
+        subscribedCount = 0
         captureTimer.shutdownNow()
         liveCapture?.let(::discardLiveCapture)
         pendingChars.clear()
         audioSample = null
         microphoneRequestPending = false
         releaseRealtimeDecoder()
-        gatt?.close()
+        val previous = gatt
         gatt = null
+        previous?.close()
     }
 
     private val gattCallback = object : BluetoothGattCallback() {
         @SuppressLint("MissingPermission")
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+            if (this@W610BleObserver.gatt !== gatt) {
+                gatt.close()
+                return
+            }
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 onEvent("BLE 연결됨 · 서비스 탐색 중")
                 gatt.discoverServices()
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                subscribedCount = 0
-                onEvent("BLE 연결 해제 (status=$status)")
+                handleDisconnected(gatt, status)
             }
         }
 
         @SuppressLint("MissingPermission")
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+            if (this@W610BleObserver.gatt !== gatt) return
             if (status != BluetoothGatt.GATT_SUCCESS) {
-                onEvent("BLE 서비스 탐색 실패 ($status)")
+                handleDisconnected(gatt, status)
                 return
             }
             pendingChars.clear()
@@ -558,6 +628,7 @@ internal class W610BleObserver(
             descriptor: BluetoothGattDescriptor,
             status: Int,
         ) {
+            if (this@W610BleObserver.gatt !== gatt) return
             if (status == BluetoothGatt.GATT_SUCCESS) subscribedCount += 1
             subscribeNext(gatt)
         }
@@ -604,6 +675,7 @@ internal class W610BleObserver(
             }
             if (started) return
         }
+        if (subscribedCount > 0) reconnectAttempt = 0
         Log.i(TAG, "subscribed count=$subscribedCount")
         onEvent("BLE 구독 완료 (${subscribedCount}개 채널 대기 중)")
     }
@@ -696,5 +768,6 @@ internal class W610BleObserver(
         // HeyCyan 호환 모델의 순정 음성 비서 수음 명령이다.
         val START_MICROPHONE = byteArrayOf(0xBC.toByte(), 0x41, 0x03, 0x00, 0x90.toByte(), 0x52.toByte(), 0x02, 0x01, 0x07)
         val STOP_MICROPHONE = byteArrayOf(0xBC.toByte(), 0x41, 0x03, 0x00, 0x90.toByte(), 0x57, 0x02, 0x01, 0x0B)
+        val RECONNECT_DELAYS_SEC = longArrayOf(2L, 4L, 8L)
     }
 }
