@@ -46,7 +46,19 @@ app = FastAPI(title="Smart Glasses Companion API")
 
 conversation_logs: list[dict] = []
 WEATHER_CACHE_TTL_SECONDS = 600.0
-_weather_cache: dict[tuple[str, str, str], tuple[float, str]] = {}
+_weather_cache: dict[tuple[str, str, str], tuple[float, dict]] = {}
+
+
+def _classify_wmo_condition(code: int) -> str:
+    if code == 0:
+        return "SUNNY"
+    if code in (1, 2, 3, 45, 48):
+        return "CLOUDY"
+    if code in (71, 73, 75, 77, 85, 86):
+        return "SNOW"
+    if (51 <= code <= 67) or (80 <= code <= 82) or (95 <= code <= 99):
+        return "RAIN"
+    return "CLOUDY"
 
 
 def _describe_wmo_code(code: int) -> str:
@@ -71,11 +83,11 @@ def _describe_wmo_code(code: int) -> str:
     return "흐림"
 
 
-def _get_current_weather_summary(
+def _get_weather_bundle(
     lat: float | None = None,
     lon: float | None = None,
     city: str | None = None,
-) -> str | None:
+) -> dict | None:
     now_mono = time.monotonic()
     if lat is not None and lon is not None and -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0:
         lat_str = f"{lat:.2f}"
@@ -96,7 +108,7 @@ def _get_current_weather_summary(
             params={
                 "latitude": lat_str,
                 "longitude": lon_str,
-                "current": "temperature_2m,apparent_temperature,weather_code",
+                "current": "temperature_2m,apparent_temperature,weather_code,is_day",
                 "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
                 "forecast_days": 3,
                 "timezone": "Asia/Seoul",
@@ -108,7 +120,11 @@ def _get_current_weather_summary(
         current = payload.get("current") or {}
         temp = float(current["temperature_2m"])
         feels = float(current.get("apparent_temperature", temp))
-        desc = _describe_wmo_code(int(current["weather_code"]))
+        code = int(current["weather_code"])
+        desc = _describe_wmo_code(code)
+        condition = _classify_wmo_condition(code)
+        is_day_raw = current.get("is_day")
+        is_day = bool(int(is_day_raw)) if is_day_raw is not None else (6 <= datetime.now().hour < 18)
         lines = [f"{city_label} 기준 현재: {desc}, 기온 {temp:.1f}°C (체감 {feels:.1f}°C)"]
 
         daily = payload.get("daily") or {}
@@ -129,12 +145,28 @@ def _get_current_weather_summary(
             pop_suffix = f", 강수확률 {int(pop_val)}%" if pop_val is not None else ""
             lines.append(f"{day_label}({mm_dd}): {d_desc}, 최저 {t_min:.0f}°C / 최고 {t_max:.0f}°C{pop_suffix}")
 
-        summary = "\n".join(lines)
-        _weather_cache[cache_key] = (now_mono, summary)
-        return summary
+        bundle = {
+            "summary": "\n".join(lines),
+            "condition": condition,
+            "is_day": is_day,
+            "temperature": round(temp, 1),
+            "description": desc,
+            "city": city_label,
+        }
+        _weather_cache[cache_key] = (now_mono, bundle)
+        return bundle
     except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
         logger.warning("Weather lookup failed (%s)", type(exc).__name__)
         return None
+
+
+def _get_current_weather_summary(
+    lat: float | None = None,
+    lon: float | None = None,
+    city: str | None = None,
+) -> str | None:
+    bundle = _get_weather_bundle(lat=lat, lon=lon, city=city)
+    return bundle["summary"] if bundle is not None else None
 
 
 class UserMessageRequest(BaseModel):
@@ -473,6 +505,32 @@ def delete_routine(routine_id: str):
     if not storage.delete_routine(routine_id):
         raise HTTPException(status_code=404, detail="Routine not found.")
     return {"deleted": True}
+
+
+@app.get("/v1/weather")
+def get_window_weather(
+    lat: float | None = None,
+    lon: float | None = None,
+    city: str | None = None,
+):
+    bundle = _get_weather_bundle(lat=lat, lon=lon, city=city)
+    if bundle is None:
+        return {
+            "available": False,
+            "condition": "SUNNY",
+            "is_day": 6 <= datetime.now().hour < 18,
+            "temperature": None,
+            "description": "",
+            "city": "",
+        }
+    return {
+        "available": True,
+        "condition": bundle["condition"],
+        "is_day": bundle["is_day"],
+        "temperature": bundle["temperature"],
+        "description": bundle["description"],
+        "city": bundle["city"],
+    }
 
 
 @app.post("/v1/live-tokens")

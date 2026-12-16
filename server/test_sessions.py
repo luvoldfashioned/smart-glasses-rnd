@@ -1008,3 +1008,40 @@ def test_live_token_omits_completed_routines_and_completed_meal_medication_facts
     assert "[오늘 이미 완료한 루틴]" not in instruction
     assert "김치전을 좋아하심" in instruction
     assert "내일 한양병원 방문" in instruction
+
+
+def test_weather_endpoint_returns_condition_and_is_day(monkeypatch):
+    client = TestClient(main.app)
+
+    def make_fake_get(code: int, is_day: int):
+        class FakeResp:
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return {
+                    "current": {
+                        "temperature_2m": 3.5,
+                        "apparent_temperature": 1.0,
+                        "weather_code": code,
+                        "is_day": is_day,
+                    },
+                    "daily": {"time": [], "weather_code": [], "temperature_2m_min": [], "temperature_2m_max": []},
+                }
+
+        return lambda *args, **kwargs: FakeResp()
+
+    monkeypatch.setattr(main, "_weather_cache", {})
+    monkeypatch.setattr(main.httpx, "get", make_fake_get(53, 1))
+    rain_res = client.get("/v1/weather?lat=37.64&lon=127.05&city=서울특별시").json()
+    assert rain_res["available"] is True
+    assert rain_res["condition"] == "RAIN"
+    assert rain_res["is_day"] is True
+    assert rain_res["city"] == "서울특별시"
+
+    monkeypatch.setattr(main, "_weather_cache", {})
+    monkeypatch.setattr(main.httpx, "get", make_fake_get(73, 0))
+    snow_res = client.get("/v1/weather").json()
+    assert snow_res["available"] is True
+    assert snow_res["condition"] == "SNOW"
+    assert snow_res["is_day"] is False
