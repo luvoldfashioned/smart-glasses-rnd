@@ -584,6 +584,8 @@ class MainActivity : ComponentActivity() {
                                     .graphicsLayer { alpha = animatedBubbleAlpha },
                             )
                         }
+                        val isGlassesConnecting =
+                            bleStatus.contains("연결 중") || bleStatus.contains("탐색 중")
                         Column(
                             modifier = Modifier.fillMaxSize(),
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -601,8 +603,8 @@ class MainActivity : ComponentActivity() {
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    val isGlassesConnecting =
-                                        bleStatus.contains("연결 중") || bleStatus.contains("탐색 중")
+                                    val isGlassesDisconnected =
+                                        !sessionState.active && !isGlassesReady && !isGlassesConnecting && bleObserver != null
                                     val badgeDotColor = when {
                                         sessionState.active -> SsudamColors.Terracotta
                                         isGlassesReady -> SsudamColors.StatusConnected
@@ -613,6 +615,7 @@ class MainActivity : ComponentActivity() {
                                         sessionState.active -> Color(0xF5FBF1EE)
                                         isGlassesReady -> Color(0xF0E8F5EE)
                                         isGlassesConnecting -> Color(0xF5FCF6E8)
+                                        isGlassesDisconnected -> Color(0xF7FFFFFF)
                                         else -> Color(0xF0EEEDE8)
                                     }
                                     val badgeTextColor = when {
@@ -627,10 +630,15 @@ class MainActivity : ComponentActivity() {
                                         isGlassesConnecting -> "연결 중"
                                         else -> "안경 미연결"
                                     }
+                                    val canReconnectGlasses = !sessionState.active && !isGlassesReady && bleObserver != null
                                     Surface(
                                         shape = RoundedCornerShape(50),
                                         color = badgeContainerColor,
-                                        shadowElevation = 1.dp,
+                                        border = if (isGlassesDisconnected) BorderStroke(1.dp, Color(0xFFD0D5D1)) else null,
+                                        shadowElevation = if (isGlassesDisconnected) 2.dp else 1.dp,
+                                        modifier = Modifier.clickable(enabled = canReconnectGlasses) {
+                                            bleObserver?.reconnectNow()
+                                        },
                                     ) {
                                         Row(
                                             modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
@@ -649,6 +657,9 @@ class MainActivity : ComponentActivity() {
                                                 fontWeight = FontWeight.SemiBold,
                                                 color = badgeTextColor,
                                             )
+                                            if (isGlassesDisconnected) {
+                                                ReconnectArrowIcon(tint = badgeTextColor)
+                                            }
                                         }
                                     }
                                     val historyEnabled = !sessionState.active && !sessionState.starting && !sessionState.stopping
@@ -1174,8 +1185,13 @@ class MainActivity : ComponentActivity() {
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
+                                    val idleBottomHint = when {
+                                        isGlassesReady -> "안경 뒤 버튼을 눌러도 대화가 시작돼요"
+                                        isGlassesConnecting -> "안경과 연결하는 중이에요..."
+                                        else -> "안경을 켠 뒤 위 '안경 미연결'을 눌러 다시 연결해 주세요"
+                                    }
                                     Text(
-                                        text = "안경 뒤 버튼을 눌러도 대화가 시작돼요",
+                                        text = idleBottomHint,
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = Color(0xFF6B5B47),
