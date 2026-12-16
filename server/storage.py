@@ -153,7 +153,12 @@ def list_sessions(limit: int = 20, db_path: Path | None = None) -> list[dict]:
     with closing(_connect(db_path)) as conn:
         rows = conn.execute(
             """
-            SELECT s.id AS session_id, s.started_at, s.ended_at, s.summary, COUNT(t.turn_no) AS turn_count
+            SELECT
+                s.id AS session_id,
+                s.started_at,
+                s.ended_at,
+                s.summary,
+                COALESCE(SUM(CASE WHEN t.turn_no >= 1 THEN 1 ELSE 0 END), 0) AS turn_count
             FROM sessions s
             LEFT JOIN turns t ON t.session_id = s.id
             GROUP BY s.id

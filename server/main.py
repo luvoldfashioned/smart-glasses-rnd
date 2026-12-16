@@ -8,6 +8,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Response
 from google import genai
 from google.genai import errors, types
+import httpx
 from httpx import RequestError
 from pydantic import BaseModel
 
@@ -43,6 +44,96 @@ END_CONVERSATION_TOOL = types.Tool(
 app = FastAPI(title="Smart Glasses Companion API")
 
 conversation_logs: list[dict] = []
+WEATHER_CACHE_TTL_SECONDS = 600.0
+_weather_cache: dict[tuple[str, str, str], tuple[float, str]] = {}
+
+
+def _describe_wmo_code(code: int) -> str:
+    if code == 0:
+        return "맑음"
+    if code in (1, 2, 3):
+        return "구름 많음"
+    if code in (45, 48):
+        return "안개"
+    if 51 <= code <= 57:
+        return "이슬비"
+    if 61 <= code <= 67:
+        return "비"
+    if 71 <= code <= 77:
+        return "눈"
+    if 80 <= code <= 82:
+        return "소나기"
+    if code in (85, 86):
+        return "눈보라"
+    if 95 <= code <= 99:
+        return "천둥번개"
+    return "흐림"
+
+
+def _get_current_weather_summary(
+    lat: float | None = None,
+    lon: float | None = None,
+    city: str | None = None,
+) -> str | None:
+    now_mono = time.monotonic()
+    if lat is not None and lon is not None and -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0:
+        lat_str = f"{lat:.2f}"
+        lon_str = f"{lon:.2f}"
+        city_label = (city or "").strip()[:24] or "현재 위치"
+    else:
+        city_label = os.getenv("SSUDAM_WEATHER_CITY", "서울").strip() or "서울"
+        lat_str = os.getenv("SSUDAM_WEATHER_LAT", "37.5665").strip() or "37.5665"
+        lon_str = os.getenv("SSUDAM_WEATHER_LON", "126.9780").strip() or "126.9780"
+
+    cache_key = (lat_str, lon_str, city_label)
+    cached = _weather_cache.get(cache_key)
+    if cached is not None and (now_mono - cached[0]) < WEATHER_CACHE_TTL_SECONDS:
+        return cached[1]
+    try:
+        resp = httpx.get(
+            "https://api.open-meteo.com/v1/forecast",
+            params={
+                "latitude": lat_str,
+                "longitude": lon_str,
+                "current": "temperature_2m,apparent_temperature,weather_code",
+                "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
+                "forecast_days": 3,
+                "timezone": "Asia/Seoul",
+            },
+            timeout=2.0,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+        current = payload.get("current") or {}
+        temp = float(current["temperature_2m"])
+        feels = float(current.get("apparent_temperature", temp))
+        desc = _describe_wmo_code(int(current["weather_code"]))
+        lines = [f"{city_label} 기준 현재: {desc}, 기온 {temp:.1f}°C (체감 {feels:.1f}°C)"]
+
+        daily = payload.get("daily") or {}
+        dates = daily.get("time") or []
+        d_codes = daily.get("weather_code") or []
+        t_mins = daily.get("temperature_2m_min") or []
+        t_maxs = daily.get("temperature_2m_max") or []
+        pops = daily.get("precipitation_probability_max") or []
+        for idx, day_label in enumerate(("오늘", "내일", "모레")):
+            if idx >= len(dates) or idx >= len(d_codes) or idx >= len(t_mins) or idx >= len(t_maxs):
+                break
+            date_parts = str(dates[idx]).split("-")
+            mm_dd = f"{int(date_parts[1])}/{int(date_parts[2])}" if len(date_parts) == 3 else str(dates[idx])
+            d_desc = _describe_wmo_code(int(d_codes[idx]))
+            t_min = float(t_mins[idx])
+            t_max = float(t_maxs[idx])
+            pop_val = pops[idx] if idx < len(pops) and pops[idx] is not None else None
+            pop_suffix = f", 강수확률 {int(pop_val)}%" if pop_val is not None else ""
+            lines.append(f"{day_label}({mm_dd}): {d_desc}, 최저 {t_min:.0f}°C / 최고 {t_max:.0f}°C{pop_suffix}")
+
+        summary = "\n".join(lines)
+        _weather_cache[cache_key] = (now_mono, summary)
+        return summary
+    except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
+        logger.warning("Weather lookup failed (%s)", type(exc).__name__)
+        return None
 
 
 class UserMessageRequest(BaseModel):
@@ -96,7 +187,11 @@ def _analyze_turns(
     dialogue_text = "\n".join(
         context_lines
         + [
-            f"{t['turn_no']}턴 - 어르신: {t.get('user_text', '')} / 말벗: {t.get('assistant_text', '')}"
+            (
+                f"첫인사 - 말벗: {t.get('assistant_text', '')}"
+                if t["turn_no"] == 0
+                else f"{t['turn_no']}턴 - 어르신: {t.get('user_text', '')} / 말벗: {t.get('assistant_text', '')}"
+            )
             for t in turns
         ]
     )
@@ -141,8 +236,8 @@ def create_session():
 
 @app.put("/v1/sessions/{session_id}/turns/{turn_no}")
 def upsert_session_turn(session_id: str, turn_no: int, request: TurnUpsertRequest):
-    if turn_no < 1:
-        raise HTTPException(status_code=422, detail="turn_no must be >= 1.")
+    if turn_no < 0:
+        raise HTTPException(status_code=422, detail="turn_no must be >= 0.")
     turn = storage.upsert_turn(
         session_id=session_id,
         turn_no=turn_no,
@@ -184,7 +279,7 @@ def complete_session(session_id: str, request: CompleteSessionRequest | None = N
         if extracted_facts
         else []
     )
-    if session["turns"]:
+    if any(t["turn_no"] >= 1 for t in session["turns"]):
         storage.mark_family_notes_delivered_before(session["started_at"])
     return {**result, "facts": saved_facts}
 
@@ -251,7 +346,13 @@ def delete_memory_fact(fact_id: str):
 
 
 @app.post("/v1/live-tokens")
-def create_live_token(response: Response, manual_activity: bool = False):
+def create_live_token(
+    response: Response,
+    manual_activity: bool = False,
+    lat: float | None = None,
+    lon: float | None = None,
+    city: str | None = None,
+):
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key or api_key == "your_api_key_here":
         raise HTTPException(status_code=503, detail="GEMINI_API_KEY is not configured.")
@@ -262,6 +363,8 @@ def create_live_token(response: Response, manual_activity: bool = False):
         storage.get_recent_summaries(limit=3),
         family_notes=pending_notes,
         memory_facts=memory_facts,
+        current_time=datetime.now(),
+        current_weather=_get_current_weather_summary(lat=lat, lon=lon, city=city),
     )
 
     try:

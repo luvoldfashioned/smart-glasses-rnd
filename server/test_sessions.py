@@ -1,4 +1,5 @@
 from contextlib import closing
+from datetime import datetime
 import sqlite3
 import time
 
@@ -144,6 +145,7 @@ def test_live_token_injects_recent_summaries(tmp_path, monkeypatch):
             return False
 
     monkeypatch.setattr(main.genai, "Client", FakeClient)
+    monkeypatch.setattr(main, "_get_current_weather_summary", lambda *args, **kwargs: None)
 
     res = client.post("/v1/live-tokens")
     assert res.status_code == 200
@@ -220,6 +222,7 @@ def test_live_token_injects_pending_family_notes(tmp_path, monkeypatch):
             return False
 
     monkeypatch.setattr(main.genai, "Client", FakeClient)
+    monkeypatch.setattr(main, "_get_current_weather_summary", lambda *args, **kwargs: None)
 
     res = client.post("/v1/live-tokens")
     assert res.status_code == 200
@@ -444,3 +447,123 @@ def test_analyze_turns_passes_today_and_existing_fact_keys(tmp_path, monkeypatch
     assert res.status_code == 200
     assert "기준 날짜:" in captured["contents"]
     assert "치과_예약" in captured["contents"]
+
+
+def test_opening_greeting_turn_zero_saved_without_inflating_turn_count_or_delivery(tmp_path, monkeypatch):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    client = TestClient(main.app)
+
+    note = client.post("/v1/family-notes", json={"content": "저녁에 들를게요", "author": "딸"}).json()
+    time.sleep(0.01)
+    session_id = client.post("/v1/sessions").json()["session_id"]
+
+    res_greeting = client.put(
+        f"/v1/sessions/{session_id}/turns/0",
+        json={"user_text": "", "assistant_text": "안녕하세요 어르신, 따님이 저녁에 들르신대요."},
+    )
+    assert res_greeting.status_code == 200
+    assert client.get("/v1/sessions").json()["sessions"][0]["turn_count"] == 0
+    assert [t["turn_no"] for t in client.get(f"/v1/sessions/{session_id}").json()["turns"]] == [0]
+
+    client.post(f"/v1/sessions/{session_id}/complete", json={"summary": "첫인사만"})
+    pending_notes = client.get("/v1/family-notes").json()["notes"]
+    assert [n["note_id"] for n in pending_notes] == [note["note_id"]]
+
+    client.put(
+        f"/v1/sessions/{session_id}/turns/1",
+        json={"user_text": "응 고마워", "assistant_text": "네, 좋은 시간 보내세요."},
+    )
+    client.post(f"/v1/sessions/{session_id}/complete", json={"summary": "안부 전달"})
+    assert client.get("/v1/sessions").json()["sessions"][0]["turn_count"] == 1
+    assert [t["turn_no"] for t in client.get(f"/v1/sessions/{session_id}").json()["turns"]] == [0, 1]
+    assert client.get("/v1/family-notes").json()["notes"] == []
+
+
+def test_build_live_system_instruction_separates_memory_facts_and_family_note_sources():
+    instruction = prompts.build_live_system_instruction(
+        summaries=["어제 산책을 다녀오심."],
+        family_notes=[{"author": "딸", "content": "내일 약속 있는 거 잊지 마세요"}],
+        memory_facts=[
+            {"category": "schedule", "status": "예정", "content": "오후 3시에 일정이 있음"}
+        ],
+    )
+    assert "가족이 알려줬다고 바꾸어 말하지 마세요" in instruction
+    assert "가족이 말한 것처럼 합치거나" in instruction
+
+
+def test_build_live_system_instruction_includes_current_korean_time():
+    instruction = prompts.build_live_system_instruction(
+        summaries=[],
+        current_time=datetime(2026, 12, 16, 14, 40),
+    )
+    assert "[현재 시각]" in instruction
+    assert "2026년 12월 16일 (수) 오후 2시 40분" in instruction
+
+
+def test_build_live_system_instruction_includes_current_weather():
+    instruction = prompts.build_live_system_instruction(
+        summaries=[],
+        current_weather="서울 기준: 맑음, 기온 5.0°C (체감 3.0°C)",
+    )
+    assert "[현재 날씨]" in instruction
+    assert "서울 기준: 맑음, 기온 5.0°C (체감 3.0°C)" in instruction
+
+
+def test_get_current_weather_summary_formats_three_day_forecast(monkeypatch):
+    class FakeResp:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "current": {"temperature_2m": 4.9, "apparent_temperature": 2.8, "weather_code": 53},
+                "daily": {
+                    "time": ["2026-12-16", "2026-12-17", "2026-12-18"],
+                    "weather_code": [53, 0, 2],
+                    "temperature_2m_min": [1.2, -2.4, -0.8],
+                    "temperature_2m_max": [7.1, 4.8, 6.2],
+                    "precipitation_probability_max": [60, 10, 20],
+                },
+            }
+
+    monkeypatch.setattr(main, "_weather_cache", {})
+    monkeypatch.setattr(main.httpx, "get", lambda *args, **kwargs: FakeResp())
+    summary = main._get_current_weather_summary()
+    assert summary is not None
+    assert "서울 기준 현재: 이슬비, 기온 4.9°C (체감 2.8°C)" in summary
+    assert "오늘(12/16): 이슬비, 최저 1°C / 최고 7°C, 강수확률 60%" in summary
+    assert "내일(12/17): 맑음, 최저 -2°C / 최고 5°C, 강수확률 10%" in summary
+    assert "모레(12/18): 구름 많음, 최저 -1°C / 최고 6°C, 강수확률 20%" in summary
+
+
+def test_get_current_weather_summary_uses_device_coordinates_and_city(monkeypatch):
+    captured = {}
+
+    class FakeResp:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "current": {"temperature_2m": 3.2, "apparent_temperature": 1.0, "weather_code": 0},
+                "daily": {
+                    "time": ["2026-12-16"],
+                    "weather_code": [0],
+                    "temperature_2m_min": [-1.0],
+                    "temperature_2m_max": [6.0],
+                    "precipitation_probability_max": [0],
+                },
+            }
+
+    def fake_get(url, params=None, timeout=None):
+        captured["params"] = params
+        return FakeResp()
+
+    monkeypatch.setattr(main, "_weather_cache", {})
+    monkeypatch.setattr(main.httpx, "get", fake_get)
+    summary = main._get_current_weather_summary(lat=37.4021, lon=127.1086, city="성남시")
+    assert captured["params"]["latitude"] == "37.40"
+    assert captured["params"]["longitude"] == "127.11"
+    assert summary is not None
+    assert summary.startswith("성남시 기준 현재: 맑음")

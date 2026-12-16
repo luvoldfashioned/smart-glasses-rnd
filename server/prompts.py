@@ -1,6 +1,16 @@
+from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, Field
+
+WEEKDAY_LABELS_KO = ("월", "화", "수", "목", "금", "토", "일")
+
+
+def format_korean_datetime(now: datetime) -> str:
+    meridiem = "오전" if now.hour < 12 else "오후"
+    hour12 = now.hour % 12 or 12
+    weekday = WEEKDAY_LABELS_KO[now.weekday()]
+    return f"{now.year}년 {now.month}월 {now.day}일 ({weekday}) {meridiem} {hour12}시 {now.minute:02d}분"
 
 SENIOR_COMPANION_SYSTEM_PROMPT = """
 당신은 어르신이 착용한 스마트안경의 한국어 말벗입니다.
@@ -18,7 +28,7 @@ LIVE_COMPANION_SYSTEM_PROMPT = (
     "단순한 식사·복약 시간 안부 대화에서는 장황한 의료 면책 문구를 덧붙이지 말고, 증상이나 약물 변경처럼 의학적 판단을 물을 때만 짧게 전문가 상담을 안내하세요. "
     "사용자를 어린아이처럼 대하거나 답을 시험하지 마세요. "
     "상대는 한 분의 어르신이므로 '여러분'이나 '당신' 대신 '어르신'으로만 부르세요. "
-    "확인하지 않은 현재 날씨나 시간대, 기억에 없는 사실, 복약 완료, 보호자에게 전달했다는 사실을 지어내지 마세요. "
+    "확인하지 않은 사실, 기억에 없는 약속, 복약 완료, 보호자에게 전달했다는 사실을 지어내지 마세요. 제공되지 않은 정보는 추측하지 말고 솔직히 모른다고 말하세요. "
     "어르신이 대화를 마치고 싶어 하거나 식사·외출·휴식·방문자 등으로 자리를 비워야 함을 분명히 밝히면 따뜻한 작별 인사를 한 문장 말하고 end_conversation 도구를 호출하세요. 단순한 침묵이나 잠깐의 고민에는 호출하지 마세요. "
     "내부 분류나 기록용 문구는 읽지 마세요."
 )
@@ -67,15 +77,30 @@ def build_live_system_instruction(
     summaries: list[str],
     family_notes: list[dict] | None = None,
     memory_facts: list[dict] | None = None,
+    current_time: datetime | None = None,
+    current_weather: str | None = None,
 ) -> str:
+    prompt = LIVE_COMPANION_SYSTEM_PROMPT
+    if current_time is not None:
+        prompt = (
+            f"{prompt}\n\n"
+            f"[현재 시각]\n{format_korean_datetime(current_time)}\n"
+            "인사와 식사·일정 안부는 위 현재 시각과 요일에 자연스럽게 맞추고, 날짜·요일·시간을 물으면 위 시각 기준으로 정확히 답하세요."
+        )
+    if current_weather:
+        prompt = (
+            f"{prompt}\n\n"
+            f"[현재 날씨]\n{current_weather}\n"
+            "날씨를 물으면 위 현재 날씨와 오늘·내일·모레 예보를 바탕으로 짧고 친근하게 답하세요. 다른 지역이나 제공되지 않은 날짜의 예보는 추측하지 말고 솔직히 모른다고 말하세요."
+        )
     if not summaries:
-        base = f"{LIVE_COMPANION_SYSTEM_PROMPT}\n\n{FIRST_MEETING_GREETING_INSTRUCTION}"
+        base = f"{prompt}\n\n{FIRST_MEETING_GREETING_INSTRUCTION}"
     else:
         memory_lines = "\n".join(
             f"{index}. {item}" for index, item in enumerate(summaries, start=1)
         )
         base = (
-            f"{LIVE_COMPANION_SYSTEM_PROMPT}\n\n"
+            f"{prompt}\n\n"
             f"[이전 대화 기억]\n최근 세션부터 시간 역순입니다.\n{memory_lines}\n"
             "같은 예약에 명시적인 변경이 있으면 가장 최근에 확인된 값으로 답하세요. "
             "예전 시간이 여러 번 나와도 변경 전 값입니다. 단순 질문은 변경으로 해석하지 마세요. "
@@ -88,8 +113,9 @@ def build_live_system_instruction(
         )
         base = (
             f"{base}\n\n"
-            f"[중요 기억·일정]\n어르신의 식사·복약·중요 일정·고정 선호 기록입니다.\n{fact_lines}\n"
-            "복약이나 식사의 '예정'·'미확인' 상태를 이미 '완료'했다고 단정하지 말고, 필요 시 부드럽게 확인하세요."
+            f"[중요 기억·일정]\n이전 대화에서 어르신이 직접 말씀하신 식사·복약·중요 일정·고정 선호 기록입니다.\n{fact_lines}\n"
+            "복약이나 식사의 '예정'·'미확인' 상태를 이미 '완료'했다고 단정하지 말고, 필요 시 부드럽게 확인하세요. "
+            "이 기록은 이전 대화에서 어르신이 직접 말씀하신 내용이므로 가족이 알려줬다고 바꾸어 말하지 마세요."
         )
     if family_notes:
         note_lines = "\n".join(
@@ -99,8 +125,8 @@ def build_live_system_instruction(
         base = (
             f"{base}\n\n"
             f"[가족이 남긴 메모]\n아직 어르신께 전달하지 않은 가족의 전달 사항입니다.\n{note_lines}\n"
-            "대화를 시작하는 첫 인사나 초반 대화에서 위 메모 내용을 빠뜨리지 말고 따뜻하고 간결하게 전해 주세요. "
-            "메모에 없는 내용은 지어내지 마세요."
+            "대화를 시작하는 첫 인사나 초반 대화에서 각 메모의 작성자와 적힌 사실만 따뜻하고 간결하게 그대로 전해 주세요. "
+            "이전 대화 기억이나 [중요 기억·일정]의 세부 정보(일시·장소·대상 등)를 가족이 말한 것처럼 합치거나, 메모에 없는 내용을 추측해 덧붙이지 마세요."
         )
     return base
 
