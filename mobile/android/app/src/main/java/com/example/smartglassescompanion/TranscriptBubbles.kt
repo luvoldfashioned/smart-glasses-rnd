@@ -20,6 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -161,10 +162,10 @@ internal fun ChatBubbleRow(
             ) {
                 Surface(
                     shape = RoundedCornerShape(
-                        topStart = 22.dp,
-                        topEnd = 10.dp,
-                        bottomStart = 22.dp,
-                        bottomEnd = 22.dp,
+                        topStart = 20.dp,
+                        topEnd = 6.dp,
+                        bottomStart = 20.dp,
+                        bottomEnd = 20.dp,
                     ),
                     color = SsudamColors.SagePrimary,
                     modifier = Modifier
@@ -178,7 +179,7 @@ internal fun ChatBubbleRow(
                         letterSpacing = (-0.2).sp,
                         fontWeight = FontWeight.Medium,
                         color = Color.White,
-                        modifier = Modifier.padding(horizontal = 15.dp, vertical = 11.dp),
+                        modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp),
                     )
                 }
             }
@@ -210,13 +211,13 @@ internal fun ChatBubbleRow(
                     }
                     Surface(
                         shape = RoundedCornerShape(
-                            topStart = 10.dp,
-                            topEnd = 22.dp,
-                            bottomStart = 22.dp,
-                            bottomEnd = 22.dp,
+                            topStart = 6.dp,
+                            topEnd = 20.dp,
+                            bottomStart = 20.dp,
+                            bottomEnd = 20.dp,
                         ),
                         color = SsudamColors.CardSurface,
-                        shadowElevation = 1.dp,
+                        border = BorderStroke(1.dp, Color(0xFFE6E2D8)),
                         modifier = Modifier.animateContentSize(animationSpec = bubbleSizeSpec),
                     ) {
                         Text(
@@ -226,7 +227,7 @@ internal fun ChatBubbleRow(
                             letterSpacing = (-0.2).sp,
                             fontWeight = FontWeight.Normal,
                             color = SsudamColors.TextPrimary,
-                            modifier = Modifier.padding(horizontal = 15.dp, vertical = 11.dp),
+                            modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp),
                         )
                     }
                 }
@@ -248,20 +249,24 @@ internal fun LiveTranscriptFeed(
         scrollState.animateScrollTo(scrollState.maxValue)
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(feedHeight)
-            .verticalScroll(scrollState),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        bubbles.forEachIndexed { index, bubble ->
-            val showHeader = index == 0 || bubbles[index - 1].speaker != ChatSpeaker.ASSISTANT
-            ChatBubbleRow(
-                item = bubble,
-                showAssistantHeader = showHeader,
-                smoothReveal = isStreaming && index == bubbles.lastIndex,
-            )
+    Column(modifier = modifier.fillMaxWidth()) {
+        HorizontalDivider(thickness = 1.dp, color = Color(0xFFECE8DF))
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(feedHeight)
+                .verticalScroll(scrollState)
+                .padding(vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            bubbles.forEachIndexed { index, bubble ->
+                val showHeader = index == 0 || bubbles[index - 1].speaker != ChatSpeaker.ASSISTANT
+                ChatBubbleRow(
+                    item = bubble,
+                    showAssistantHeader = showHeader,
+                    smoothReveal = isStreaming && index == bubbles.lastIndex,
+                )
+            }
         }
     }
 }

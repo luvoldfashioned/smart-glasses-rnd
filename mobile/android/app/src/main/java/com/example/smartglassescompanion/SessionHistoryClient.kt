@@ -40,6 +40,24 @@ internal data class SessionDetail(
     val turns: List<SessionTurnItem>,
 )
 
+internal data class FamilyNoteItem(
+    val noteId: String,
+    val author: String,
+    val content: String,
+    val createdAt: String,
+    val deliveredAt: String?,
+)
+
+internal data class MemoryFactItem(
+    val factId: String,
+    val sessionId: String,
+    val category: String,
+    val factKey: String,
+    val content: String,
+    val status: String,
+    val updatedAt: String,
+)
+
 private suspend fun executeJson(
     label: String,
     request: Request,
@@ -174,4 +192,128 @@ internal suspend fun fetchServerSessionDetail(sessionId: String): SessionDetail?
         )
     }
     return result
+}
+
+private fun JSONObject.toFamilyNoteItem(): FamilyNoteItem = FamilyNoteItem(
+    noteId = optString("note_id"),
+    author = optString("author"),
+    content = optString("content"),
+    createdAt = optString("created_at"),
+    deliveredAt = if (isNull("delivered_at")) null else optString("delivered_at").takeIf { it.isNotBlank() },
+)
+
+private fun JSONObject.toMemoryFactItem(): MemoryFactItem = MemoryFactItem(
+    factId = optString("fact_id"),
+    sessionId = optString("session_id"),
+    category = optString("category"),
+    factKey = optString("fact_key"),
+    content = optString("content"),
+    status = optString("status"),
+    updatedAt = optString("updated_at"),
+)
+
+internal suspend fun fetchFamilyNotes(includeDelivered: Boolean = true): List<FamilyNoteItem>? {
+    var result: List<FamilyNoteItem>? = null
+    val request = Request.Builder()
+        .url("$SERVER_BASE_URL/v1/family-notes?include_delivered=$includeDelivered")
+        .get()
+        .build()
+    executeJson("Fetch family notes", request) { json ->
+        val array = json.optJSONArray("notes")
+        val list = mutableListOf<FamilyNoteItem>()
+        if (array != null) {
+            for (index in 0 until array.length()) {
+                val item = array.optJSONObject(index) ?: continue
+                list.add(item.toFamilyNoteItem())
+            }
+        }
+        result = list
+    }
+    return result
+}
+
+internal suspend fun createFamilyNote(author: String, content: String): FamilyNoteItem? {
+    var result: FamilyNoteItem? = null
+    val payload = JSONObject()
+        .put("author", author)
+        .put("content", content)
+        .toString()
+        .toRequestBody(jsonMediaType)
+    val request = Request.Builder()
+        .url("$SERVER_BASE_URL/v1/family-notes")
+        .post(payload)
+        .build()
+    executeJson("Create family note", request) { json ->
+        result = json.toFamilyNoteItem()
+    }
+    return result
+}
+
+internal suspend fun resendFamilyNote(noteId: String): FamilyNoteItem? {
+    var result: FamilyNoteItem? = null
+    val request = Request.Builder()
+        .url("$SERVER_BASE_URL/v1/family-notes/$noteId/resend")
+        .post(ByteArray(0).toRequestBody())
+        .build()
+    executeJson("Resend family note", request) { json ->
+        result = json.toFamilyNoteItem()
+    }
+    return result
+}
+
+internal suspend fun deleteFamilyNote(noteId: String): Boolean {
+    val request = Request.Builder()
+        .url("$SERVER_BASE_URL/v1/family-notes/$noteId")
+        .delete()
+        .build()
+    return executeJson("Delete family note", request)
+}
+
+internal suspend fun fetchMemoryFacts(): List<MemoryFactItem>? {
+    var result: List<MemoryFactItem>? = null
+    val request = Request.Builder()
+        .url("$SERVER_BASE_URL/v1/memory-facts")
+        .get()
+        .build()
+    executeJson("Fetch memory facts", request) { json ->
+        val array = json.optJSONArray("facts")
+        val list = mutableListOf<MemoryFactItem>()
+        if (array != null) {
+            for (index in 0 until array.length()) {
+                val item = array.optJSONObject(index) ?: continue
+                list.add(item.toMemoryFactItem())
+            }
+        }
+        result = list
+    }
+    return result
+}
+
+internal suspend fun updateMemoryFact(
+    factId: String,
+    content: String,
+    status: String,
+): MemoryFactItem? {
+    var result: MemoryFactItem? = null
+    val payload = JSONObject()
+        .put("content", content)
+        .put("status", status)
+        .toString()
+        .toRequestBody(jsonMediaType)
+    val request = Request.Builder()
+        .url("$SERVER_BASE_URL/v1/memory-facts/$factId")
+        .patch(payload)
+        .build()
+    executeJson("Update memory fact", request) { json ->
+        result = json.toMemoryFactItem()
+    }
+    return result
+}
+
+internal suspend fun deleteMemoryFact(factId: String): Boolean {
+    val request = Request.Builder()
+        .url("$SERVER_BASE_URL/v1/memory-facts/$factId")
+        .delete()
+        .build()
+    return executeJson("Delete memory fact", request)
 }
