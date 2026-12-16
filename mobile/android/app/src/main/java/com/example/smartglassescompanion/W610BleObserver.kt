@@ -595,7 +595,9 @@ internal class W610BleObserver(
             }
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 onEvent("BLE 연결됨 · 서비스 탐색 중")
-                gatt.discoverServices()
+                if (!gatt.discoverServices()) {
+                    retrySubscription(gatt, "service discovery did not start")
+                }
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 handleDisconnected(gatt, status)
             }
@@ -616,7 +618,7 @@ internal class W610BleObserver(
                 }
             }
             if (pendingChars.isEmpty()) {
-                onEvent("대상 BLE 채널 없음")
+                retrySubscription(gatt, "event channel missing")
                 return
             }
             subscribeNext(gatt)
@@ -654,11 +656,16 @@ internal class W610BleObserver(
         }
     }
 
+    private fun retrySubscription(gatt: BluetoothGatt, reason: String) {
+        Log.w(TAG, "BLE subscription failed: $reason")
+        handleDisconnected(gatt, BluetoothGatt.GATT_FAILURE)
+    }
+
     @SuppressLint("MissingPermission")
     private fun subscribeNext(gatt: BluetoothGatt) {
         while (pendingChars.isNotEmpty()) {
             val ch = pendingChars.removeFirst()
-            gatt.setCharacteristicNotification(ch, true)
+            if (!gatt.setCharacteristicNotification(ch, true)) continue
             val descriptor = ch.getDescriptor(CCCD_UUID) ?: continue
             val enableValue = if ((ch.properties and BluetoothGattCharacteristic.PROPERTY_INDICATE) != 0) {
                 BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
@@ -675,7 +682,11 @@ internal class W610BleObserver(
             }
             if (started) return
         }
-        if (subscribedCount > 0) reconnectAttempt = 0
+        if (subscribedCount == 0) {
+            retrySubscription(gatt, "no subscribed channels")
+            return
+        }
+        reconnectAttempt = 0
         Log.i(TAG, "subscribed count=$subscribedCount")
         onEvent("BLE 구독 완료 (${subscribedCount}개 채널 대기 중)")
     }
