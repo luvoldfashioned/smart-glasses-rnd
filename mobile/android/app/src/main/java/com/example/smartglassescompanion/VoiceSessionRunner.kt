@@ -133,7 +133,7 @@ internal suspend fun Context.runVoiceTurn(
     onStatus: (String) -> Unit,
     onRoute: (String) -> Unit,
     onTranscript: (String) -> Unit = {},
-): String = withLiveConnection { socket, messages ->
+): String = withLiveConnection(context = this) { socket, messages ->
     runVoiceTurnInSession(socket, messages, finishQuestion, onStatus, onRoute, onTranscript)
 }
 
@@ -155,7 +155,7 @@ private suspend fun playOpeningGreeting(
     onStatus: (String) -> Unit,
     onTranscript: (String) -> Unit,
     onPartialTranscript: (String, String) -> Unit = { _, _ -> },
-) {
+): String {
     while (messages.tryReceive().isSuccess) Unit
     onStatus("인사 준비 중...")
     check(socket.sendPromptText(OPENING_GREETING_PROMPT)) { "인사 요청을 보내지 못했습니다" }
@@ -167,6 +167,7 @@ private suspend fun playOpeningGreeting(
         onStatus("인사하는 중...")
     }
     if (reply.assistantText.isNotEmpty()) onTranscript("말벗: ${reply.assistantText}")
+    return reply.assistantText
 }
 
 internal suspend fun Context.runVoiceSession(
@@ -177,7 +178,7 @@ internal suspend fun Context.runVoiceSession(
     onPartialTranscript: (String, String) -> Unit = { _, _ -> },
     playStartChime: Boolean = true,
     transport: VoiceAudioTransport = ScoVoiceTransport(this),
-): String = withLiveConnection(manualActivity = transport.manualActivity) { socket, messages ->
+): String = withLiveConnection(manualActivity = transport.manualActivity, context = this) { socket, messages ->
     var outputDevice: AudioDeviceInfo? = null
     var serverSessionId: String? = null
     var recordedTurns = 0
@@ -190,7 +191,11 @@ internal suspend fun Context.runVoiceSession(
         outputDevice = device
         serverSessionId = startServerSession()
         if (playStartChime && transport.playSessionChimes) playReadyChime(device)
-        playOpeningGreeting(socket, messages, device, onStatus, onTranscript, onPartialTranscript)
+        val greeting = playOpeningGreeting(socket, messages, device, onStatus, onTranscript, onPartialTranscript)
+        val sid = serverSessionId
+        if (sid != null && greeting.isNotEmpty()) {
+            saveServerTurn(sid, 0, "", greeting)
+        }
         var turn = 1
         while (currentCoroutineContext().isActive) {
             while (messages.tryReceive().isSuccess) Unit

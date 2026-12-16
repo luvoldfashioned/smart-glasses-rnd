@@ -1,7 +1,15 @@
 package com.example.smartglassescompanion
 
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.location.Geocoder
+import android.location.Location
+import android.location.LocationManager
+import android.os.Build
 import android.util.Log
 import java.io.IOException
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -9,6 +17,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -22,15 +31,83 @@ private val liveCheckClient = OkHttpClient.Builder()
     .callTimeout(8, TimeUnit.SECONDS)
     .build()
 
+private data class CoarseLocationQuery(
+    val lat: String,
+    val lon: String,
+    val city: String?,
+)
+
+private suspend fun resolveCityName(context: Context, lat: Double, lon: Double): String? {
+    if (!Geocoder.isPresent()) return null
+    val geocoder = Geocoder(context, Locale.KOREAN)
+    val address = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val deferred = CompletableDeferred<String?>()
+        runCatching {
+            geocoder.getFromLocation(lat, lon, 1) { addresses ->
+                val first = addresses.firstOrNull()
+                deferred.complete(first?.locality ?: first?.subAdminArea ?: first?.adminArea)
+            }
+        }.onFailure { deferred.complete(null) }
+        withTimeoutOrNull(1_000) { deferred.await() }
+    } else {
+        @Suppress("DEPRECATION")
+        runCatching {
+            val first = geocoder.getFromLocation(lat, lon, 1)?.firstOrNull()
+            first?.locality ?: first?.subAdminArea ?: first?.adminArea
+        }.getOrNull()
+    }
+    return address?.trim()?.takeIf { it.isNotEmpty() }
+}
+
+private suspend fun resolveCoarseLocation(context: Context): CoarseLocationQuery? {
+    if (context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+        return null
+    }
+    val manager = context.getSystemService(LocationManager::class.java) ?: return null
+    val providers = buildList {
+        add(LocationManager.NETWORK_PROVIDER)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) add(LocationManager.FUSED_PROVIDER)
+        add(LocationManager.PASSIVE_PROVIDER)
+        add(LocationManager.GPS_PROVIDER)
+    }
+    var best: Location? = null
+    for (provider in providers) {
+        val candidate = runCatching { manager.getLastKnownLocation(provider) }.getOrNull() ?: continue
+        if (best == null || candidate.time > best.time) best = candidate
+    }
+    if (best == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        val deferred = CompletableDeferred<Location?>()
+        runCatching {
+            manager.getCurrentLocation(LocationManager.NETWORK_PROVIDER, null, context.mainExecutor) { loc ->
+                deferred.complete(loc)
+            }
+        }.onFailure { deferred.complete(null) }
+        best = withTimeoutOrNull(1_500) { deferred.await() }
+    }
+    val location = best ?: return null
+    val latStr = String.format(Locale.US, "%.2f", location.latitude)
+    val lonStr = String.format(Locale.US, "%.2f", location.longitude)
+    val city = resolveCityName(context, location.latitude, location.longitude)
+    return CoarseLocationQuery(latStr, lonStr, city)
+}
+
 internal suspend fun checkLiveConnection(): String =
     withLiveConnection { _, _ -> "Gemini Live 연결 성공" }
 
 internal suspend fun withLiveConnection(
     manualActivity: Boolean = false,
+    context: Context? = null,
     useSession: suspend (WebSocket, ReceiveChannel<JSONObject>) -> String,
 ): String = withContext(Dispatchers.IO) {
-    val tokenUrl = "http://localhost:8000/v1/live-tokens" +
-        if (manualActivity) "?manual_activity=true" else ""
+    val coarseLocation = context?.let { resolveCoarseLocation(it) }
+    val tokenUrl = "http://localhost:8000/v1/live-tokens".toHttpUrl().newBuilder().apply {
+        if (manualActivity) addQueryParameter("manual_activity", "true")
+        if (coarseLocation != null) {
+            addQueryParameter("lat", coarseLocation.lat)
+            addQueryParameter("lon", coarseLocation.lon)
+            coarseLocation.city?.let { addQueryParameter("city", it) }
+        }
+    }.build()
     val tokenRequest = Request.Builder()
         .url(tokenUrl)
         .post(ByteArray(0).toRequestBody())
