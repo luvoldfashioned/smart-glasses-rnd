@@ -55,6 +55,21 @@ def init_db(db_path: Path | None = None) -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS memory_facts (
+                id TEXT PRIMARY KEY,
+                session_id TEXT,
+                category TEXT NOT NULL,
+                fact_key TEXT NOT NULL,
+                content TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT '미확인',
+                updated_at TEXT NOT NULL,
+                UNIQUE(category, fact_key),
+                FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+            )
+            """
+        )
 
 
 def create_session(db_path: Path | None = None) -> dict[str, str]:
@@ -245,3 +260,121 @@ def mark_family_notes_delivered_before(
             (delivered_at, cutoff_iso),
         )
     return cursor.rowcount
+
+
+def upsert_memory_facts(
+    session_id: str,
+    facts: list[dict],
+    db_path: Path | None = None,
+) -> list[dict]:
+    init_db(db_path)
+    updated_at = datetime.now(timezone.utc).isoformat()
+    saved: list[dict] = []
+    with closing(_connect(db_path)) as conn, conn:
+        for fact in facts:
+            category = (fact.get("category") or "").strip()
+            fact_key = (fact.get("fact_key") or "").strip()
+            content = (fact.get("content") or "").strip()
+            status = (fact.get("status") or "미확인").strip() or "미확인"
+            if not category or not fact_key or not content:
+                continue
+            fact_id = str(uuid4())
+            conn.execute(
+                """
+                INSERT INTO memory_facts (id, session_id, category, fact_key, content, status, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(category, fact_key) DO UPDATE SET
+                    session_id = excluded.session_id,
+                    content = excluded.content,
+                    status = excluded.status,
+                    updated_at = excluded.updated_at
+                """,
+                (fact_id, session_id, category, fact_key, content, status, updated_at),
+            )
+            row = conn.execute(
+                """
+                SELECT id AS fact_id, session_id, category, fact_key, content, status, updated_at
+                FROM memory_facts
+                WHERE category = ? AND fact_key = ?
+                """,
+                (category, fact_key),
+            ).fetchone()
+            if row is not None:
+                saved.append(dict(row))
+    return saved
+
+
+def list_memory_facts(
+    category: str | None = None,
+    limit: int = 20,
+    db_path: Path | None = None,
+) -> list[dict]:
+    init_db(db_path)
+    where_clause = "WHERE category = ? " if category else ""
+    params: tuple = (category, limit) if category else (limit,)
+    with closing(_connect(db_path)) as conn:
+        rows = conn.execute(
+            f"""
+            SELECT id AS fact_id, session_id, category, fact_key, content, status, updated_at
+            FROM memory_facts
+            {where_clause}ORDER BY updated_at DESC
+            LIMIT ?
+            """,
+            params,
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def delete_memory_fact(fact_id: str, db_path: Path | None = None) -> bool:
+    init_db(db_path)
+    with closing(_connect(db_path)) as conn, conn:
+        cursor = conn.execute("DELETE FROM memory_facts WHERE id = ?", (fact_id,))
+    return cursor.rowcount > 0
+
+
+def reset_family_note_delivery(note_id: str, db_path: Path | None = None) -> dict | None:
+    init_db(db_path)
+    with closing(_connect(db_path)) as conn, conn:
+        cursor = conn.execute(
+            "UPDATE family_notes SET delivered_at = NULL WHERE id = ?",
+            (note_id,),
+        )
+        if cursor.rowcount == 0:
+            return None
+        row = conn.execute(
+            "SELECT id AS note_id, author, content, created_at, delivered_at FROM family_notes WHERE id = ?",
+            (note_id,),
+        ).fetchone()
+    return dict(row) if row is not None else None
+
+
+def update_memory_fact(
+    fact_id: str,
+    content: str | None = None,
+    status: str | None = None,
+    db_path: Path | None = None,
+) -> dict | None:
+    init_db(db_path)
+    updated_at = datetime.now(timezone.utc).isoformat()
+    with closing(_connect(db_path)) as conn, conn:
+        existing = conn.execute(
+            "SELECT content, status FROM memory_facts WHERE id = ?",
+            (fact_id,),
+        ).fetchone()
+        if existing is None:
+            return None
+        next_content = content if content is not None else existing["content"]
+        next_status = status if status is not None else existing["status"]
+        conn.execute(
+            "UPDATE memory_facts SET content = ?, status = ?, updated_at = ? WHERE id = ?",
+            (next_content, next_status, updated_at, fact_id),
+        )
+        row = conn.execute(
+            """
+            SELECT id AS fact_id, session_id, category, fact_key, content, status, updated_at
+            FROM memory_facts
+            WHERE id = ?
+            """,
+            (fact_id,),
+        ).fetchone()
+    return dict(row) if row is not None else None

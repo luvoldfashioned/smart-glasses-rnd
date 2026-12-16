@@ -1,5 +1,8 @@
 from datetime import datetime
+import logging
 import os
+import time
+from typing import Literal
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Response
@@ -13,11 +16,13 @@ from prompts import (
     CompanionReply,
     LIVE_COMPANION_SYSTEM_PROMPT,
     SENIOR_COMPANION_SYSTEM_PROMPT,
-    SESSION_SUMMARY_SYSTEM_PROMPT,
+    SESSION_ANALYSIS_SYSTEM_PROMPT,
+    SessionAnalysis,
     build_live_system_instruction,
 )
 
 load_dotenv()
+logger = logging.getLogger("uvicorn.error")
 
 SUMMARY_MODEL = "gemini-3.5-flash-lite"
 LIVE_VOICE_NAME = "Sulafat"
@@ -58,6 +63,11 @@ class FamilyNoteCreateRequest(BaseModel):
     author: str = "가족"
 
 
+class MemoryFactUpdateRequest(BaseModel):
+    content: str | None = None
+    status: Literal["완료", "예정", "미확인"] | None = None
+
+
 def _fallback_summary(turns: list[dict]) -> str:
     for turn in reversed(turns):
         user_text = (turn.get("user_text") or "").strip()
@@ -68,31 +78,55 @@ def _fallback_summary(turns: list[dict]) -> str:
     return ""
 
 
-def _summarize_turns(turns: list[dict]) -> str:
+def _analyze_turns(
+    turns: list[dict],
+    existing_keys: list[str] | None = None,
+) -> tuple[str, list[dict]]:
     if not turns:
-        return ""
+        return "", []
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key or api_key == "your_api_key_here":
-        return _fallback_summary(turns)
+        return _fallback_summary(turns), []
 
+    context_lines = [f"기준 날짜: {datetime.now().strftime('%Y-%m-%d')}"]
+    if existing_keys:
+        context_lines.append(
+            f"기존 fact_key 목록(같은 주제면 그대로 재사용): {', '.join(existing_keys)}"
+        )
     dialogue_text = "\n".join(
-        f"{t['turn_no']}턴 - 어르신: {t.get('user_text', '')} / 말벗: {t.get('assistant_text', '')}"
-        for t in turns
+        context_lines
+        + [
+            f"{t['turn_no']}턴 - 어르신: {t.get('user_text', '')} / 말벗: {t.get('assistant_text', '')}"
+            for t in turns
+        ]
     )
-    try:
-        with genai.Client(api_key=api_key) as client:
-            result = client.models.generate_content(
-                model=SUMMARY_MODEL,
-                contents=dialogue_text,
-                config=types.GenerateContentConfig(
-                    system_instruction=SESSION_SUMMARY_SYSTEM_PROMPT,
-                    temperature=0.2,
-                ),
+    for attempt in range(2):
+        try:
+            with genai.Client(api_key=api_key) as client:
+                result = client.models.generate_content(
+                    model=SUMMARY_MODEL,
+                    contents=dialogue_text,
+                    config=types.GenerateContentConfig(
+                        system_instruction=SESSION_ANALYSIS_SYSTEM_PROMPT,
+                        response_mime_type="application/json",
+                        response_schema=SessionAnalysis,
+                        temperature=0.2,
+                    ),
+                )
+            parsed = SessionAnalysis.model_validate_json(result.text or "")
+            summary = parsed.summary.strip() or _fallback_summary(turns)
+            return summary, [fact.model_dump() for fact in parsed.facts]
+        except (errors.APIError, RequestError, ValueError) as exc:
+            code = getattr(exc, "code", None)
+            logger.warning(
+                "Session analysis attempt %d failed (%s, code=%s)",
+                attempt + 1,
+                type(exc).__name__,
+                code,
             )
-        summary = (result.text or "").strip()
-        return summary or _fallback_summary(turns)
-    except (errors.APIError, RequestError):
-        return _fallback_summary(turns)
+            if attempt == 0:
+                time.sleep(0.5)
+    return _fallback_summary(turns), []
 
 
 @app.get("/health")
@@ -140,12 +174,19 @@ def complete_session(session_id: str, request: CompleteSessionRequest | None = N
         raise HTTPException(status_code=404, detail="Session not found.")
     if request and request.summary is not None:
         summary = request.summary.strip()
+        extracted_facts: list[dict] = []
     else:
-        summary = _summarize_turns(session["turns"])
+        existing_keys = [fact["fact_key"] for fact in storage.list_memory_facts(limit=20)]
+        summary, extracted_facts = _analyze_turns(session["turns"], existing_keys=existing_keys)
     result = storage.complete_session(session_id, summary)
+    saved_facts = (
+        storage.upsert_memory_facts(session_id, extracted_facts)
+        if extracted_facts
+        else []
+    )
     if session["turns"]:
         storage.mark_family_notes_delivered_before(session["started_at"])
-    return result
+    return {**result, "facts": saved_facts}
 
 
 @app.delete("/v1/sessions/{session_id}")
@@ -176,6 +217,39 @@ def delete_family_note(note_id: str):
     return {"deleted": True}
 
 
+@app.post("/v1/family-notes/{note_id}/resend")
+def resend_family_note(note_id: str):
+    note = storage.reset_family_note_delivery(note_id)
+    if note is None:
+        raise HTTPException(status_code=404, detail="Family note not found.")
+    return note
+
+
+@app.get("/v1/memory-facts")
+def list_memory_facts(category: str | None = None):
+    return {"facts": storage.list_memory_facts(category=category)}
+
+
+@app.patch("/v1/memory-facts/{fact_id}")
+def update_memory_fact(fact_id: str, request: MemoryFactUpdateRequest):
+    cleaned_content: str | None = None
+    if request.content is not None:
+        cleaned_content = request.content.strip()
+        if not cleaned_content:
+            raise HTTPException(status_code=422, detail="content must not be empty.")
+    fact = storage.update_memory_fact(fact_id, content=cleaned_content, status=request.status)
+    if fact is None:
+        raise HTTPException(status_code=404, detail="Memory fact not found.")
+    return fact
+
+
+@app.delete("/v1/memory-facts/{fact_id}")
+def delete_memory_fact(fact_id: str):
+    if not storage.delete_memory_fact(fact_id):
+        raise HTTPException(status_code=404, detail="Memory fact not found.")
+    return {"deleted": True}
+
+
 @app.post("/v1/live-tokens")
 def create_live_token(response: Response, manual_activity: bool = False):
     api_key = os.getenv("GEMINI_API_KEY")
@@ -183,9 +257,11 @@ def create_live_token(response: Response, manual_activity: bool = False):
         raise HTTPException(status_code=503, detail="GEMINI_API_KEY is not configured.")
 
     pending_notes = storage.list_family_notes(include_delivered=False, limit=3)
+    memory_facts = storage.list_memory_facts(limit=10)
     system_instruction = build_live_system_instruction(
         storage.get_recent_summaries(limit=3),
         family_notes=pending_notes,
+        memory_facts=memory_facts,
     )
 
     try:

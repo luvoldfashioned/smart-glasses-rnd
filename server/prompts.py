@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 SENIOR_COMPANION_SYSTEM_PROMPT = """
@@ -27,6 +29,33 @@ SESSION_SUMMARY_SYSTEM_PROMPT = (
     "대화에 없는 사실이나 추측은 지어내지 마세요."
 )
 
+SESSION_ANALYSIS_SYSTEM_PROMPT = (
+    f"{SESSION_SUMMARY_SYSTEM_PROMPT}\n\n"
+    "또한 대화에서 실제로 언급된 식사(meal), 복약(medication), 중요 일정·예약(schedule), 고정 선호(preference)만 facts 배열로 추출하세요. "
+    "이미 수행한 진술만 status를 '완료'로, 앞으로 할 계획·예약은 '예정'으로, 불확실하거나 기억나지 않는 진술은 '미확인'으로 구분하세요. "
+    "같은 주제는 정정 시 최신값으로 덮어쓸 수 있도록 일관된 짧은 fact_key(예: 치과_예약, 아침_식사, 혈압약, 좋아하는_음식)를 사용하세요. "
+    "대화에 없는 사실이나 추측은 절대 추출하지 마세요."
+)
+
+FACT_CATEGORY_LABELS = {
+    "meal": "식사",
+    "medication": "복약",
+    "schedule": "일정",
+    "preference": "선호",
+}
+
+
+class ExtractedFact(BaseModel):
+    category: Literal["meal", "medication", "schedule", "preference"]
+    fact_key: str = Field(description="같은 주제 덮어쓰기용 짧은 식별 키 (예: 치과_예약, 혈압약)")
+    content: str = Field(description="한국어 한 줄 사실 내용")
+    status: Literal["완료", "예정", "미확인"] = Field(description="완료/예정/미확인 구분")
+
+
+class SessionAnalysis(BaseModel):
+    summary: str = Field(description="한국어 1~2문장 대화 요약")
+    facts: list[ExtractedFact] = Field(default_factory=list)
+
 FIRST_MEETING_GREETING_INSTRUCTION = (
     "[첫 인사 안내]\n"
     "아직 이전 대화 기록이 없습니다. 어르신 한 분과 처음 마주 앉아 인사하듯 "
@@ -37,6 +66,7 @@ FIRST_MEETING_GREETING_INSTRUCTION = (
 def build_live_system_instruction(
     summaries: list[str],
     family_notes: list[dict] | None = None,
+    memory_facts: list[dict] | None = None,
 ) -> str:
     if not summaries:
         base = f"{LIVE_COMPANION_SYSTEM_PROMPT}\n\n{FIRST_MEETING_GREETING_INSTRUCTION}"
@@ -50,6 +80,16 @@ def build_live_system_instruction(
             "같은 예약에 명시적인 변경이 있으면 가장 최근에 확인된 값으로 답하세요. "
             "예전 시간이 여러 번 나와도 변경 전 값입니다. 단순 질문은 변경으로 해석하지 마세요. "
             "어느 예약인지 또는 변경값이 불분명하면 짧게 되물으세요."
+        )
+    if memory_facts:
+        fact_lines = "\n".join(
+            f"{index}. [{FACT_CATEGORY_LABELS.get(fact.get('category', ''), fact.get('category', ''))}·{fact.get('status', '미확인')}] {fact['content']}"
+            for index, fact in enumerate(memory_facts, start=1)
+        )
+        base = (
+            f"{base}\n\n"
+            f"[중요 기억·일정]\n어르신의 식사·복약·중요 일정·고정 선호 기록입니다.\n{fact_lines}\n"
+            "복약이나 식사의 '예정'·'미확인' 상태를 이미 '완료'했다고 단정하지 말고, 필요 시 부드럽게 확인하세요."
         )
     if family_notes:
         note_lines = "\n".join(
