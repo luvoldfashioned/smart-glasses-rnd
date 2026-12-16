@@ -1,5 +1,6 @@
 from contextlib import closing
 import sqlite3
+import time
 
 from fastapi.testclient import TestClient
 
@@ -169,3 +170,86 @@ def test_build_live_system_instruction_switches_first_greeting_and_memory():
     assert "최근 세션부터 시간 역순" in memory_instruction
     assert "1. 치과 예약을 오후 3시로 변경\n2. 치과 예약 오후 2시\n3. 치과 예약 오후 2시" in memory_instruction
     assert "[첫 인사 안내]" not in memory_instruction
+
+
+def test_family_note_crud_and_validation(tmp_path, monkeypatch):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    client = TestClient(main.app)
+
+    empty_res = client.post("/v1/family-notes", json={"author": "딸", "content": "   "})
+    assert empty_res.status_code == 422
+
+    created = client.post("/v1/family-notes", json={"author": "딸", "content": "오늘 오후 3시에 전화드릴게요."})
+    assert created.status_code == 201
+    note = created.json()
+    assert note["author"] == "딸"
+    assert note["delivered_at"] is None
+
+    listing = client.get("/v1/family-notes")
+    assert listing.status_code == 200
+    assert [n["note_id"] for n in listing.json()["notes"]] == [note["note_id"]]
+
+    deleted = client.delete(f"/v1/family-notes/{note['note_id']}")
+    assert deleted.status_code == 200
+    assert deleted.json() == {"deleted": True}
+    assert client.get("/v1/family-notes").json()["notes"] == []
+    assert client.delete(f"/v1/family-notes/{note['note_id']}").status_code == 404
+
+
+def test_live_token_injects_pending_family_notes(tmp_path, monkeypatch):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
+    client = TestClient(main.app)
+    client.post("/v1/family-notes", json={"author": "아들", "content": "금요일 저녁에 찾아뵐게요."})
+
+    captured = {}
+
+    class FakeAuthTokens:
+        def create(self, config):
+            captured["config"] = config
+            return SimpleNamespace(name="auth_tokens/fake-token")
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.auth_tokens = FakeAuthTokens()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(main.genai, "Client", FakeClient)
+
+    res = client.post("/v1/live-tokens")
+    assert res.status_code == 200
+    instruction = captured["config"].live_connect_constraints.config.system_instruction
+    assert "[가족이 남긴 메모]" in instruction
+    assert "(아들) 금요일 저녁에 찾아뵐게요." in instruction
+
+
+def test_complete_session_marks_prior_notes_delivered_and_keeps_new_notes(tmp_path, monkeypatch):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    client = TestClient(main.app)
+
+    prior_note = client.post("/v1/family-notes", json={"author": "딸", "content": "아침 약 꼭 드세요."}).json()
+    time.sleep(0.01)
+    session_id = client.post("/v1/sessions").json()["session_id"]
+    time.sleep(0.01)
+    later_note = client.post("/v1/family-notes", json={"author": "아들", "content": "주말에 손주랑 갈게요."}).json()
+
+    client.put(
+        f"/v1/sessions/{session_id}/turns/1",
+        json={"user_text": "네, 알겠어요.", "assistant_text": "따님이 아침 약 꼭 드시라고 남기셨어요."},
+    )
+    completed = client.post(f"/v1/sessions/{session_id}/complete", json={"summary": "가족 메모 전달 완료."})
+    assert completed.status_code == 200
+
+    pending = client.get("/v1/family-notes").json()["notes"]
+    assert [n["note_id"] for n in pending] == [later_note["note_id"]]
+    assert pending[0]["delivered_at"] is None
+
+    all_notes = client.get("/v1/family-notes?include_delivered=true").json()["notes"]
+    by_id = {n["note_id"]: n for n in all_notes}
+    assert by_id[prior_note["note_id"]]["delivered_at"] is not None
+    assert by_id[later_note["note_id"]]["delivered_at"] is None

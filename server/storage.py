@@ -44,6 +44,17 @@ def init_db(db_path: Path | None = None) -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS family_notes (
+                id TEXT PRIMARY KEY,
+                author TEXT NOT NULL DEFAULT '가족',
+                content TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                delivered_at TEXT
+            )
+            """
+        )
 
 
 def create_session(db_path: Path | None = None) -> dict[str, str]:
@@ -167,3 +178,70 @@ def get_recent_summaries(limit: int = 3, db_path: Path | None = None) -> list[st
             (limit,),
         ).fetchall()
     return [row["summary"] for row in rows]
+
+
+def create_family_note(
+    content: str,
+    author: str = "가족",
+    db_path: Path | None = None,
+) -> dict:
+    init_db(db_path)
+    note_id = str(uuid4())
+    created_at = datetime.now(timezone.utc).isoformat()
+    with closing(_connect(db_path)) as conn, conn:
+        conn.execute(
+            "INSERT INTO family_notes (id, author, content, created_at) VALUES (?, ?, ?, ?)",
+            (note_id, author, content, created_at),
+        )
+    return {
+        "note_id": note_id,
+        "author": author,
+        "content": content,
+        "created_at": created_at,
+        "delivered_at": None,
+    }
+
+
+def list_family_notes(
+    include_delivered: bool = False,
+    limit: int = 20,
+    db_path: Path | None = None,
+) -> list[dict]:
+    init_db(db_path)
+    where_clause = "" if include_delivered else "WHERE delivered_at IS NULL "
+    with closing(_connect(db_path)) as conn:
+        rows = conn.execute(
+            f"""
+            SELECT id AS note_id, author, content, created_at, delivered_at
+            FROM family_notes
+            {where_clause}ORDER BY created_at DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def delete_family_note(note_id: str, db_path: Path | None = None) -> bool:
+    init_db(db_path)
+    with closing(_connect(db_path)) as conn, conn:
+        cursor = conn.execute("DELETE FROM family_notes WHERE id = ?", (note_id,))
+    return cursor.rowcount > 0
+
+
+def mark_family_notes_delivered_before(
+    cutoff_iso: str,
+    db_path: Path | None = None,
+) -> int:
+    init_db(db_path)
+    delivered_at = datetime.now(timezone.utc).isoformat()
+    with closing(_connect(db_path)) as conn, conn:
+        cursor = conn.execute(
+            """
+            UPDATE family_notes
+            SET delivered_at = ?
+            WHERE delivered_at IS NULL AND created_at <= ?
+            """,
+            (delivered_at, cutoff_iso),
+        )
+    return cursor.rowcount

@@ -34,19 +34,35 @@ FIRST_MEETING_GREETING_INSTRUCTION = (
 )
 
 
-def build_live_system_instruction(summaries: list[str]) -> str:
+def build_live_system_instruction(
+    summaries: list[str],
+    family_notes: list[dict] | None = None,
+) -> str:
     if not summaries:
-        return f"{LIVE_COMPANION_SYSTEM_PROMPT}\n\n{FIRST_MEETING_GREETING_INSTRUCTION}"
-    memory_lines = "\n".join(
-        f"{index}. {item}" for index, item in enumerate(summaries, start=1)
-    )
-    return (
-        f"{LIVE_COMPANION_SYSTEM_PROMPT}\n\n"
-        f"[이전 대화 기억]\n최근 세션부터 시간 역순입니다.\n{memory_lines}\n"
-        "같은 예약에 명시적인 변경이 있으면 가장 최근에 확인된 값으로 답하세요. "
-        "예전 시간이 여러 번 나와도 변경 전 값입니다. 단순 질문은 변경으로 해석하지 마세요. "
-        "어느 예약인지 또는 변경값이 불분명하면 짧게 되물으세요."
-    )
+        base = f"{LIVE_COMPANION_SYSTEM_PROMPT}\n\n{FIRST_MEETING_GREETING_INSTRUCTION}"
+    else:
+        memory_lines = "\n".join(
+            f"{index}. {item}" for index, item in enumerate(summaries, start=1)
+        )
+        base = (
+            f"{LIVE_COMPANION_SYSTEM_PROMPT}\n\n"
+            f"[이전 대화 기억]\n최근 세션부터 시간 역순입니다.\n{memory_lines}\n"
+            "같은 예약에 명시적인 변경이 있으면 가장 최근에 확인된 값으로 답하세요. "
+            "예전 시간이 여러 번 나와도 변경 전 값입니다. 단순 질문은 변경으로 해석하지 마세요. "
+            "어느 예약인지 또는 변경값이 불분명하면 짧게 되물으세요."
+        )
+    if family_notes:
+        note_lines = "\n".join(
+            f"{index}. ({note.get('author') or '가족'}) {note['content']}"
+            for index, note in enumerate(family_notes, start=1)
+        )
+        base = (
+            f"{base}\n\n"
+            f"[가족이 남긴 메모]\n아직 어르신께 전달하지 않은 가족의 전달 사항입니다.\n{note_lines}\n"
+            "대화를 시작하는 첫 인사나 초반 대화에서 위 메모 내용을 빠뜨리지 말고 따뜻하고 간결하게 전해 주세요. "
+            "메모에 없는 내용은 지어내지 마세요."
+        )
+    return base
 
 
 class CompanionReply(BaseModel):

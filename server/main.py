@@ -53,6 +53,11 @@ class CompleteSessionRequest(BaseModel):
     summary: str | None = None
 
 
+class FamilyNoteCreateRequest(BaseModel):
+    content: str
+    author: str = "가족"
+
+
 def _fallback_summary(turns: list[dict]) -> str:
     for turn in reversed(turns):
         user_text = (turn.get("user_text") or "").strip()
@@ -137,7 +142,10 @@ def complete_session(session_id: str, request: CompleteSessionRequest | None = N
         summary = request.summary.strip()
     else:
         summary = _summarize_turns(session["turns"])
-    return storage.complete_session(session_id, summary)
+    result = storage.complete_session(session_id, summary)
+    if session["turns"]:
+        storage.mark_family_notes_delivered_before(session["started_at"])
+    return result
 
 
 @app.delete("/v1/sessions/{session_id}")
@@ -147,13 +155,38 @@ def delete_session(session_id: str):
     return {"deleted": True}
 
 
+@app.post("/v1/family-notes", status_code=201)
+def create_family_note(request: FamilyNoteCreateRequest):
+    content = request.content.strip()
+    if not content:
+        raise HTTPException(status_code=422, detail="content must not be empty.")
+    author = request.author.strip() or "가족"
+    return storage.create_family_note(content=content, author=author)
+
+
+@app.get("/v1/family-notes")
+def list_family_notes(include_delivered: bool = False):
+    return {"notes": storage.list_family_notes(include_delivered=include_delivered)}
+
+
+@app.delete("/v1/family-notes/{note_id}")
+def delete_family_note(note_id: str):
+    if not storage.delete_family_note(note_id):
+        raise HTTPException(status_code=404, detail="Family note not found.")
+    return {"deleted": True}
+
+
 @app.post("/v1/live-tokens")
 def create_live_token(response: Response, manual_activity: bool = False):
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key or api_key == "your_api_key_here":
         raise HTTPException(status_code=503, detail="GEMINI_API_KEY is not configured.")
 
-    system_instruction = build_live_system_instruction(storage.get_recent_summaries(limit=3))
+    pending_notes = storage.list_family_notes(include_delivered=False, limit=3)
+    system_instruction = build_live_system_instruction(
+        storage.get_recent_summaries(limit=3),
+        family_notes=pending_notes,
+    )
 
     try:
         with genai.Client(api_key=api_key, http_options={"api_version": "v1beta"}) as client:
