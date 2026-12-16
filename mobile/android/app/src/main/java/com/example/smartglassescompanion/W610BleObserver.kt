@@ -107,6 +107,8 @@ internal class W610BleObserver(
 
     fun isReady(): Boolean = gatt != null && subscribedCount > 0
 
+    fun isConnectedOrConnecting(): Boolean = gatt != null
+
     @Synchronized
     fun finishLiveCaptureEarly(): Boolean {
         if (liveCapture == null || audioSample == null) return false

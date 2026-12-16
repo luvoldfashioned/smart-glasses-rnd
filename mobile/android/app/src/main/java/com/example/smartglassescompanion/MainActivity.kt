@@ -95,7 +95,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : ComponentActivity() {
     private var recorder: MediaRecorder? = null
@@ -150,7 +149,7 @@ class MainActivity : ComponentActivity() {
         streamJob = null
         player?.release()
         player = null
-        if (!CompanionVoiceService.uiState.value.active) {
+        if (!CompanionVoiceService.uiState.value.active && !CompanionVoiceService.bleState.value.standbyActive) {
             disableBluetoothMic()
         }
     }
@@ -233,6 +232,7 @@ class MainActivity : ComponentActivity() {
             var touchCount by remember { mutableStateOf(0) }
             var touchStatus by remember { mutableStateOf("") }
             val sessionState by CompanionVoiceService.uiState.collectAsState()
+            val bleState by CompanionVoiceService.bleState.collectAsState()
             val scope = rememberCoroutineScope()
             LaunchedEffect(transportMode) {
                 volumeControlStream = if (transportMode == VoiceTransportMode.BLE) {
@@ -266,11 +266,12 @@ class MainActivity : ComponentActivity() {
             }
             val outputFile = File(cacheDir, "test_record.m4a")
             var observeBle by remember { mutableStateOf(false) }
-            var bleStatus by remember { mutableStateOf("") }
-            var isGlassesReady by remember { mutableStateOf(false) }
+            var bleStatusOverride by remember { mutableStateOf("") }
             var observeButtonOnly by remember { mutableStateOf(false) }
-            var bleObserver by remember { mutableStateOf<W610BleObserver?>(null) }
-            val captureNextBleSample = remember { AtomicBoolean(false) }
+            val bleObserver = if (bleState.observerAvailable) CompanionVoiceService.sharedBleObserver else null
+            val isGlassesReady = bleState.ready
+            val bleStatus = bleStatusOverride.ifEmpty { bleState.status }
+            val captureNextBleSample = CompanionVoiceService.captureNextBleSample
             var bleDecodeRunning by remember { mutableStateOf(false) }
             var saveNextBleLiveInput by remember { mutableStateOf(false) }
             var streamBleLiveInput by remember { mutableStateOf(true) }
@@ -285,15 +286,15 @@ class MainActivity : ComponentActivity() {
                 showServiceState = false
                 transcriptStatus = ""
                 isCheckingLive = true
-                bleStatus = "Gemini Live 연결 중"
+                bleStatusOverride = "Gemini Live 연결 중"
                 bleLiveJob = scope.launch {
                     try {
-                        bleStatus = runBleLiveTest(
+                        bleStatusOverride = runBleLiveTest(
                             observer = observer,
                             turnCount = turnCount,
                             saveInput = saveInput,
                             streamInput = streamInput,
-                            onStatus = { message -> runOnUiThread { bleStatus = message } },
+                            onStatus = { message -> runOnUiThread { bleStatusOverride = message } },
                             onTranscript = { turn, reply ->
                                 runOnUiThread {
                                     val entry = "${turn}턴\n나: ${reply.userText}\n말벗: ${reply.assistantText}"
@@ -303,9 +304,9 @@ class MainActivity : ComponentActivity() {
                             },
                         )
                     } catch (_: CancellationException) {
-                        bleStatus = "뒤 버튼으로 BLE 대화를 중단했어요"
+                        bleStatusOverride = "뒤 버튼으로 BLE 대화를 중단했어요"
                     } catch (error: IllegalStateException) {
-                        bleStatus = error.message ?: "BLE 말벗 시험 실패"
+                        bleStatusOverride = error.message ?: "BLE 말벗 시험 실패"
                     } finally {
                         bleLiveJob = null
                         isCheckingLive = false
@@ -320,7 +321,7 @@ class MainActivity : ComponentActivity() {
                         playW610MediaTest { route ->
                             android.util.Log.i("W610Ble", "Speaker test: A2DP route active (type=${route.type})")
                         }
-                        bleStatus = "W610 미디어 시험음 재생 완료"
+                        bleStatusOverride = "W610 미디어 시험음 재생 완료"
                         android.util.Log.i("W610Ble", "Speaker test: playback completed")
                         if (requestMicrophone && observer != null &&
                             observer === bleObserver && observeButtonOnly
@@ -328,7 +329,7 @@ class MainActivity : ComponentActivity() {
                             observer.requestMicrophoneStream()
                         }
                     } catch (error: IllegalStateException) {
-                        bleStatus = error.message ?: "W610 미디어 재생 실패"
+                        bleStatusOverride = error.message ?: "W610 미디어 재생 실패"
                     } finally {
                         isPlaying = false
                     }
@@ -366,7 +367,16 @@ class MainActivity : ComponentActivity() {
             ) { granted ->
                 if (granted) hasBluetoothPermission = true
                 observeBle = granted
-                if (!granted) bleStatus = "블루투스 권한을 허용해 주세요"
+                if (!granted) bleStatusOverride = "블루투스 권한을 허용해 주세요"
+            }
+            val startBleStandbyService = {
+                val intent = Intent(this@MainActivity, CompanionVoiceService::class.java)
+                    .setAction(CompanionVoiceService.ACTION_START_STANDBY)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(intent)
+                } else {
+                    startService(intent)
+                }
             }
             val startVoiceService = { playStartChime: Boolean ->
                 CompanionVoiceService.markStarting()
@@ -383,58 +393,42 @@ class MainActivity : ComponentActivity() {
             val bleStandbyActive =
                 (transportMode == VoiceTransportMode.BLE && hasBluetoothPermission) ||
                     (showDevTools && observeBle)
-            DisposableEffect(bleStandbyActive) {
-                if (!bleStandbyActive) return@DisposableEffect onDispose {}
-                val observer = W610BleObserver(
-                    context = this@MainActivity,
-                    onEvent = { message ->
-                        runOnUiThread {
-                            bleStatus = message
-                            isGlassesReady = bleObserver?.isReady() == true
-                        }
-                    },
-                    captureNextSample = captureNextBleSample,
-                    onRearButtonPress = {
-                        runOnUiThread {
-                            if (bleLiveJob?.isActive == true) {
-                                android.util.Log.i("W610Ble", "BLE Live stopped by rear button")
-                                bleLiveJob?.cancel()
-                                bleObserver?.stopMicrophoneStream()
-                                return@runOnUiThread
-                            }
-                            val state = CompanionVoiceService.uiState.value
-                            val focused = hasWindowFocus()
-                            android.util.Log.i("W610Ble", "Voice state: focused=$focused active=${state.active} starting=${state.starting} stopping=${state.stopping}")
-                            if ((!state.active && !focused) || scoProbeRunning || observeButtonOnly || isPlaying) return@runOnUiThread
-                            if (state.starting || state.stopping) return@runOnUiThread
-                            if (state.active) {
-                                android.util.Log.i("W610Ble", "Voice stop requested")
-                                startService(
-                                    Intent(this@MainActivity, CompanionVoiceService::class.java)
-                                        .setAction(CompanionVoiceService.ACTION_STOP)
-                                )
-                            } else if (checkSelfPermission(microphone) == PackageManager.PERMISSION_GRANTED) {
-                                if (transportMode == VoiceTransportMode.BLE) {
-                                    bleObserver?.stopMicrophoneStream()
-                                }
-                                showServiceState = true
-                                startVoiceService(false)
-                            }
-                        }
-                    },
-                )
-                bleObserver = observer
-                CompanionVoiceService.sharedBleObserver = observer
-                observer.start()
-                onDispose {
-                    if (CompanionVoiceService.sharedBleObserver === observer) {
-                        CompanionVoiceService.sharedBleObserver = null
+            LaunchedEffect(bleStandbyActive) {
+                if (bleStandbyActive) {
+                    startBleStandbyService()
+                } else if (CompanionVoiceService.bleState.value.standbyActive) {
+                    startService(
+                        Intent(this@MainActivity, CompanionVoiceService::class.java)
+                            .setAction(CompanionVoiceService.ACTION_STOP_STANDBY)
+                    )
+                }
+            }
+            LaunchedEffect(scoProbeRunning, observeButtonOnly, isPlaying) {
+                CompanionVoiceService.suppressAutoStart = scoProbeRunning || observeButtonOnly || isPlaying
+            }
+            LaunchedEffect(sessionState.active, sessionState.transcript) {
+                if (sessionState.active || sessionState.transcript.isNotEmpty()) {
+                    showServiceState = true
+                }
+            }
+            DisposableEffect(Unit) {
+                val handler = {
+                    val activeJob = bleLiveJob
+                    if (activeJob?.isActive == true) {
+                        android.util.Log.i("W610Ble", "BLE Live stopped by rear button")
+                        activeJob.cancel()
+                        CompanionVoiceService.sharedBleObserver?.stopMicrophoneStream()
+                        true
+                    } else {
+                        false
                     }
-                    bleObserver = null
-                    isGlassesReady = false
-                    bleStatus = ""
-                    captureNextBleSample.set(false)
-                    observer.release()
+                }
+                CompanionVoiceService.onDevRearButtonPress = handler
+                onDispose {
+                    if (CompanionVoiceService.onDevRearButtonPress === handler) {
+                        CompanionVoiceService.onDevRearButtonPress = null
+                    }
+                    CompanionVoiceService.suppressAutoStart = false
                 }
             }
 
@@ -542,7 +536,11 @@ class MainActivity : ComponentActivity() {
                     lastBackPressAt = now
                     Toast.makeText(
                         this@MainActivity,
-                        "한 번 더 누르면 앱이 종료돼요",
+                        if (bleState.standbyActive) {
+                            "한 번 더 누르면 화면을 닫아요 (안경 대기는 유지돼요)"
+                        } else {
+                            "한 번 더 누르면 앱이 종료돼요"
+                        },
                         Toast.LENGTH_SHORT,
                     ).show()
                 }
@@ -667,7 +665,7 @@ class MainActivity : ComponentActivity() {
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     val isGlassesDisconnected =
-                                        !sessionState.active && !isGlassesReady && !isGlassesConnecting && bleObserver != null
+                                        !sessionState.active && !isGlassesReady && !isGlassesConnecting
                                     val badgeDotColor = when {
                                         sessionState.active -> SsudamColors.Terracotta
                                         isGlassesReady -> SsudamColors.StatusConnected
@@ -693,7 +691,7 @@ class MainActivity : ComponentActivity() {
                                         isGlassesConnecting -> "연결 중"
                                         else -> "안경 미연결"
                                     }
-                                    val canReconnectGlasses = !sessionState.active && !isGlassesReady && bleObserver != null
+                                    val canReconnectGlasses = !sessionState.active && !isGlassesReady && hasBluetoothPermission
                                     Surface(
                                         shape = RoundedCornerShape(50),
                                         color = badgeContainerColor,
@@ -702,7 +700,11 @@ class MainActivity : ComponentActivity() {
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(50))
                                             .clickable(enabled = canReconnectGlasses) {
-                                                bleObserver?.reconnectNow()
+                                                if (bleState.observerAvailable) {
+                                                    CompanionVoiceService.reconnectBle()
+                                                } else {
+                                                    startBleStandbyService()
+                                                }
                                             },
                                     ) {
                                         Row(
@@ -1174,7 +1176,7 @@ class MainActivity : ComponentActivity() {
                                                     requestBluetoothConnect.launch(Manifest.permission.BLUETOOTH_CONNECT)
                                                 } else {
                                                     observeBle = !observeBle
-                                                    if (!observeBle) bleStatus = ""
+                                                    if (!observeBle) bleStatusOverride = ""
                                                 }
                                             }) {
                                                 Text(if (observeBle) "BLE 관찰 끄기" else "BLE 관찰 켜기")
@@ -1194,7 +1196,7 @@ class MainActivity : ComponentActivity() {
                                                     !scoProbeRunning && !sessionState.active,
                                                 onClick = {
                                                     captureNextBleSample.set(true)
-                                                    bleStatus = "다음 순정 수음 한 번을 캡처합니다"
+                                                    bleStatusOverride = "다음 순정 수음 한 번을 캡처합니다"
                                                 },
                                             ) {
                                                 Text("다음 BLE 음성 한 번 캡처")
@@ -1219,17 +1221,17 @@ class MainActivity : ComponentActivity() {
                                                     val observer = bleObserver ?: return@TextButton
                                                     scope.launch {
                                                         bleDecodeRunning = true
-                                                        bleStatus = "저장된 소리 조각을 차례로 처리 중..."
+                                                        bleStatusOverride = "저장된 소리 조각을 차례로 처리 중..."
                                                         try {
-                                                            bleStatus = withContext(Dispatchers.IO) {
+                                                            bleStatusOverride = withContext(Dispatchers.IO) {
                                                                 observer.replayCachedSampleRealtime()
                                                             }
                                                         } catch (error: IOException) {
-                                                            bleStatus = "Opus 샘플 읽기 실패: ${error.message}"
+                                                            bleStatusOverride = "Opus 샘플 읽기 실패: ${error.message}"
                                                         } catch (error: IllegalArgumentException) {
-                                                            bleStatus = "Opus 설정 실패: ${error.message}"
+                                                            bleStatusOverride = "Opus 설정 실패: ${error.message}"
                                                         } catch (error: IllegalStateException) {
-                                                            bleStatus = "Opus 디코딩 실패: ${error.message}"
+                                                            bleStatusOverride = "Opus 디코딩 실패: ${error.message}"
                                                         } finally {
                                                             bleDecodeRunning = false
                                                         }
