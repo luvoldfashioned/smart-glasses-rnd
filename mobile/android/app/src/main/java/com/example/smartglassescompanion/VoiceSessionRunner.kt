@@ -137,6 +137,14 @@ internal suspend fun Context.runVoiceTurn(
     runVoiceTurnInSession(socket, messages, finishQuestion, onStatus, onRoute, onTranscript)
 }
 
+internal fun formatTurnEntry(userText: String, assistantText: String): String = buildString {
+    if (userText.isNotEmpty()) append("나: $userText")
+    if (assistantText.isNotEmpty()) {
+        if (isNotEmpty()) append("\n")
+        append("말벗: $assistantText")
+    }
+}
+
 private const val OPENING_GREETING_PROMPT =
     "어르신이 대화를 시작하셨습니다. 안내에 맞춰 자연스러운 한국어 한 문장으로 짧게 먼저 인사해 주세요."
 
@@ -146,11 +154,16 @@ private suspend fun playOpeningGreeting(
     device: AudioDeviceInfo,
     onStatus: (String) -> Unit,
     onTranscript: (String) -> Unit,
+    onPartialTranscript: (String, String) -> Unit = { _, _ -> },
 ) {
     while (messages.tryReceive().isSuccess) Unit
     onStatus("인사 준비 중...")
     check(socket.sendPromptText(OPENING_GREETING_PROMPT)) { "인사 요청을 보내지 못했습니다" }
-    val reply = streamLiveReply(messages, device) {
+    val reply = streamLiveReply(
+        messages = messages,
+        device = device,
+        onPartialTranscript = onPartialTranscript,
+    ) {
         onStatus("인사하는 중...")
     }
     if (reply.assistantText.isNotEmpty()) onTranscript("말벗: ${reply.assistantText}")
@@ -161,51 +174,84 @@ internal suspend fun Context.runVoiceSession(
     onStatus: (String) -> Unit,
     onRoute: (String) -> Unit,
     onTranscript: (String) -> Unit = {},
+    onPartialTranscript: (String, String) -> Unit = { _, _ -> },
     playStartChime: Boolean = true,
-): String = withLiveConnection { socket, messages ->
+    transport: VoiceAudioTransport = ScoVoiceTransport(this),
+): String = withLiveConnection(manualActivity = transport.manualActivity) { socket, messages ->
     var outputDevice: AudioDeviceInfo? = null
     var serverSessionId: String? = null
     var recordedTurns = 0
+    var endedNormally = false
+    var endedByNoSpeech = false
+    var skipEndAudio = false
+    var endReason = "연속 대화 종료 · 마이크 해제"
     try {
-        val device = acquireW610CommunicationDevice()
+        val device = transport.prepare()
         outputDevice = device
         serverSessionId = startServerSession()
-        if (playStartChime) playReadyChime(device)
-        playOpeningGreeting(socket, messages, device, onStatus, onTranscript)
+        if (playStartChime && transport.playSessionChimes) playReadyChime(device)
+        playOpeningGreeting(socket, messages, device, onStatus, onTranscript, onPartialTranscript)
         var turn = 1
         while (currentCoroutineContext().isActive) {
             while (messages.tryReceive().isSuccess) Unit
             val finishTurn = CompletableDeferred<Unit>()
             onTurnReady(finishTurn)
             val currentTurn = turn
-            runVoiceTurnInSession(
+            val outcome = transport.runTurn(
                 socket = socket,
                 messages = messages,
+                outputDevice = device,
                 finishQuestion = finishTurn,
                 onStatus = { status -> onStatus("${turn}턴 · $status") },
                 onRoute = onRoute,
                 onTranscript = onTranscript,
-                existingOutputDevice = device,
-                autoFinishQuestion = true,
+                onPartialTranscript = onPartialTranscript,
                 onTurnRecorded = { userText, assistantText ->
-                    val sid = serverSessionId ?: return@runVoiceTurnInSession
+                    val sid = serverSessionId ?: return@runTurn
                     if (saveServerTurn(sid, currentTurn, userText, assistantText)) {
                         recordedTurns += 1
                     }
                 },
             )
-            turn += 1
-        }
-        "연속 대화 종료 · 마이크 해제"
-    } finally {
-        withContext(NonCancellable) {
-            outputDevice?.let {
-                if (runCatching { playEndChime(it) }.isSuccess) {
-                    // 블루투스 SCO 출력 버퍼에 남은 종료음 여운이 끊기지 않도록 대기한다.
-                    delay(350)
+            when (outcome) {
+                TurnOutcome.CONTINUE -> turn += 1
+                TurnOutcome.END_SILENT -> {
+                    endedNormally = true
+                    endedByNoSpeech = true
+                    endReason = "응답이 없어 대화를 마쳤어요"
+                    break
+                }
+                TurnOutcome.END_BY_VOICE -> {
+                    endedNormally = true
+                    skipEndAudio = true
+                    endReason = "말씀에 따라 대화를 마쳤어요"
+                    break
+                }
+                TurnOutcome.END_BY_VOICE_SILENT -> {
+                    endedNormally = true
+                    skipEndAudio = false
+                    endReason = "말씀에 따라 대화를 마쳤어요"
+                    break
                 }
             }
-            disableBluetoothMic()
+        }
+        endReason
+    } finally {
+        withContext(NonCancellable) {
+            if (!endedNormally) transport.stopCapture()
+            if (!skipEndAudio) {
+                outputDevice?.let { device ->
+                    if (transport.playSessionChimes) {
+                        if (runCatching { playEndChime(device) }.isSuccess) {
+                            // 블루투스 출력 버퍼에 남은 종료음 여운이 끊기지 않도록 대기한다.
+                            delay(350)
+                        }
+                    } else if (transport.playEndVoiceCue) {
+                        runCatching { playEndVoiceCue(device, noSpeech = endedByNoSpeech) }
+                    }
+                }
+            }
+            transport.release()
             serverSessionId?.let { sid ->
                 if (recordedTurns > 0) {
                     completeServerSession(sid)
@@ -224,9 +270,11 @@ internal suspend fun Context.runVoiceTurnInSession(
     onStatus: (String) -> Unit,
     onRoute: (String) -> Unit,
     onTranscript: (String) -> Unit = {},
+    onPartialTranscript: (String, String) -> Unit = { _, _ -> },
     existingOutputDevice: AudioDeviceInfo? = null,
     autoFinishQuestion: Boolean = false,
     onTurnRecorded: (suspend (String, String) -> Unit)? = null,
+    onEndRequested: () -> Unit = {},
 ): String = coroutineScope {
     val manageBluetooth = existingOutputDevice == null
     var saveTurnJob: Job? = null
@@ -252,6 +300,7 @@ internal suspend fun Context.runVoiceTurnInSession(
                 }
                 if (!routeReady) {
                     routeReady = true
+                    Log.i("SsudamLive", "W610 capture ready")
                     onRoute("녹음 장치: ${formatAudioDevice(input)}")
                     onStatus("말씀하세요")
                 }
@@ -298,7 +347,12 @@ internal suspend fun Context.runVoiceTurnInSession(
         Log.i("SsudamLive", "input sentMs=${sentBytes / 32} peak=$peak heardSpeech=$heardSpeech silence=${silenceMs}ms")
         onStatus("답변 기다리는 중...")
         onRoute("W610 입력 ${sentBytes / 32}ms · 최대 신호 $peak/32768")
-        val reply = streamLiveReply(messages, outputDevice) { route ->
+        val reply = streamLiveReply(
+            messages = messages,
+            device = outputDevice,
+            socket = socket,
+            onPartialTranscript = onPartialTranscript,
+        ) { route ->
             onStatus("답변 재생 중...")
             val playStartAt = SystemClock.elapsedRealtime()
             val finishMs = finishSentAt - speechEndAt
@@ -310,13 +364,7 @@ internal suspend fun Context.runVoiceTurnInSession(
             )
             onRoute("녹음·재생: ${formatAudioDevice(route)} · 지연 무음${silenceMs}+전송${finishMs}+첫소리${firstAudioMs}ms")
         }
-        val transcript = buildString {
-            if (reply.userText.isNotEmpty()) append("나: ${reply.userText}")
-            if (reply.assistantText.isNotEmpty()) {
-                if (isNotEmpty()) append("\n")
-                append("말벗: ${reply.assistantText}")
-            }
-        }
+        val transcript = formatTurnEntry(reply.userText, reply.assistantText)
         if (transcript.isNotEmpty()) onTranscript(transcript)
         if (onTurnRecorded != null && (reply.userText.isNotEmpty() || reply.assistantText.isNotEmpty())) {
             // 답변 재생 지연을 늘리지 않기 위해 턴 저장을 병렬로 시작한다.
@@ -324,6 +372,7 @@ internal suspend fun Context.runVoiceTurnInSession(
                 onTurnRecorded(reply.userText, reply.assistantText)
             }
         }
+        if (reply.endRequested) onEndRequested()
         "한 턴 완료 · 마이크 해제"
     } finally {
         withContext(NonCancellable) {

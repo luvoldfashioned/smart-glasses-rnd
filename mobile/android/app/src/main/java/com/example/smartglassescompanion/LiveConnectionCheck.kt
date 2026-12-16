@@ -26,10 +26,13 @@ internal suspend fun checkLiveConnection(): String =
     withLiveConnection { _, _ -> "Gemini Live 연결 성공" }
 
 internal suspend fun withLiveConnection(
+    manualActivity: Boolean = false,
     useSession: suspend (WebSocket, ReceiveChannel<JSONObject>) -> String,
 ): String = withContext(Dispatchers.IO) {
+    val tokenUrl = "http://localhost:8000/v1/live-tokens" +
+        if (manualActivity) "?manual_activity=true" else ""
     val tokenRequest = Request.Builder()
-        .url("http://localhost:8000/v1/live-tokens")
+        .url(tokenUrl)
         .post(ByteArray(0).toRequestBody())
         .build()
     val token = try {
@@ -72,7 +75,7 @@ internal suspend fun withLiveConnection(
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-            Log.w("SsudamLive", "Live socket closing (code=$code)")
+            Log.w("SsudamLive", "Live socket closing (code=$code reason=$reason)")
             webSocket.close(1000, null)
             ready.complete(false)
             messages.close()
