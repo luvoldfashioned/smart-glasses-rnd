@@ -1,10 +1,13 @@
 package com.example.smartglassescompanion
 
+import android.content.Context
 import android.util.Log
 import java.io.IOException
+import java.util.Calendar
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -432,4 +435,64 @@ internal suspend fun deleteRoutine(routineId: String): Boolean {
         .delete()
         .build()
     return executeJson("Delete routine", request)
+}
+
+internal enum class WindowWeatherCondition {
+    SUNNY,
+    CLOUDY,
+    RAIN,
+    SNOW,
+}
+
+internal enum class WindowTimeOfDay {
+    DAY,
+    SUNSET,
+    NIGHT,
+}
+
+internal data class WindowEnvironment(
+    val condition: WindowWeatherCondition = WindowWeatherCondition.SUNNY,
+    val timeOfDay: WindowTimeOfDay = resolveLocalTimeOfDay(),
+    val description: String = "",
+    val temperature: Double? = null,
+)
+
+internal fun resolveLocalTimeOfDay(
+    hour: Int = Calendar.getInstance().get(Calendar.HOUR_OF_DAY),
+    isDay: Boolean? = null,
+): WindowTimeOfDay = when {
+    hour in 17..18 -> WindowTimeOfDay.SUNSET
+    isDay == false -> WindowTimeOfDay.NIGHT
+    hour >= 19 || hour < 6 -> WindowTimeOfDay.NIGHT
+    else -> WindowTimeOfDay.DAY
+}
+
+internal suspend fun fetchWindowWeather(context: Context): WindowEnvironment? {
+    val location = resolveCoarseLocation(context)
+    val urlBuilder = "$SERVER_BASE_URL/v1/weather".toHttpUrl().newBuilder()
+    if (location != null) {
+        urlBuilder.addQueryParameter("lat", location.lat)
+        urlBuilder.addQueryParameter("lon", location.lon)
+        location.city?.let { urlBuilder.addQueryParameter("city", it) }
+    }
+    var result: WindowEnvironment? = null
+    val request = Request.Builder().url(urlBuilder.build()).get().build()
+    executeJson("Fetch window weather", request) { json ->
+        if (!json.optBoolean("available", false)) return@executeJson
+        val condition = when (json.optString("condition")) {
+            "CLOUDY" -> WindowWeatherCondition.CLOUDY
+            "RAIN" -> WindowWeatherCondition.RAIN
+            "SNOW" -> WindowWeatherCondition.SNOW
+            else -> WindowWeatherCondition.SUNNY
+        }
+        val isDay = if (json.has("is_day")) json.optBoolean("is_day", true) else null
+        val temp = if (json.isNull("temperature")) null else json.optDouble("temperature")
+        result = WindowEnvironment(
+            condition = condition,
+            timeOfDay = resolveLocalTimeOfDay(isDay = isDay),
+            description = json.optString("description"),
+            temperature = temp,
+        )
+    }
+    return result
 }

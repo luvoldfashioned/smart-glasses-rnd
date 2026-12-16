@@ -31,7 +31,7 @@ private val liveCheckClient = OkHttpClient.Builder()
     .callTimeout(8, TimeUnit.SECONDS)
     .build()
 
-private data class CoarseLocationQuery(
+internal data class CoarseLocationQuery(
     val lat: String,
     val lon: String,
     val city: String?,
@@ -59,7 +59,7 @@ private suspend fun resolveCityName(context: Context, lat: Double, lon: Double):
     return address?.trim()?.takeIf { it.isNotEmpty() }
 }
 
-private suspend fun resolveCoarseLocation(context: Context): CoarseLocationQuery? {
+internal suspend fun resolveCoarseLocation(context: Context): CoarseLocationQuery? {
     if (context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
         return null
     }

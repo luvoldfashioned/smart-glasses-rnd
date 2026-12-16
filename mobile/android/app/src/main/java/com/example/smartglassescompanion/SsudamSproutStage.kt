@@ -36,6 +36,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -237,6 +238,7 @@ internal fun SsudamSproutBackdrop(
     mood: SproutMood,
     sheetDetent: TranscriptSheetDetent?,
     tapBounceTrigger: Int,
+    environment: WindowEnvironment = WindowEnvironment(),
     modifier: Modifier = Modifier,
 ) {
     var isBlinking by remember { mutableStateOf(false) }
@@ -318,6 +320,24 @@ internal fun SsudamSproutBackdrop(
         ),
         label = "wingFlap",
     )
+    val precipPhase by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1_800, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "precipPhase",
+    )
+    val starTwinkle by infiniteTransition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2_400, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "starTwinkle",
+    )
 
     val birdProgress = remember { Animatable(-0.18f) }
     LaunchedEffect(Unit) {
@@ -379,6 +399,9 @@ internal fun SsudamSproutBackdrop(
             cloudDrift = cloudDrift,
             birdProgress = birdProgress.value,
             wingFlap = wingFlap,
+            precipPhase = precipPhase,
+            starTwinkle = starTwinkle,
+            environment = environment,
         )
         drawFullTabletop(
             u = u,
@@ -408,8 +431,20 @@ private fun DrawScope.drawFullBackdropWindow(
     cloudDrift: Float,
     birdProgress: Float,
     wingFlap: Float,
+    precipPhase: Float,
+    starTwinkle: Float,
+    environment: WindowEnvironment,
 ) {
     val w = size.width
+    val beamColor = when (environment.timeOfDay) {
+        WindowTimeOfDay.DAY -> when (environment.condition) {
+            WindowWeatherCondition.SUNNY -> Color(0xFFF4F1E8)
+            WindowWeatherCondition.CLOUDY, WindowWeatherCondition.SNOW -> Color(0xFFF1EFE8)
+            WindowWeatherCondition.RAIN -> Color(0xFFEEECE5)
+        }
+        WindowTimeOfDay.SUNSET -> Color(0xFFF6EBDD)
+        WindowTimeOfDay.NIGHT -> Color(0xFFEAE7DF)
+    }
     val sunBeam = Path().apply {
         moveTo(w * 0.14f, 0f)
         lineTo(w * 0.72f, 0f)
@@ -417,7 +452,7 @@ private fun DrawScope.drawFullBackdropWindow(
         lineTo(w * 0.28f, tableTopY)
         close()
     }
-    drawPath(sunBeam, color = Color(0xFFF4F1E8))
+    drawPath(sunBeam, color = beamColor)
 
     val winWidth = u * 0.84f
     val winBottom = tableTopY - u * 0.045f
@@ -458,26 +493,137 @@ private fun DrawScope.drawFullBackdropWindow(
         )
     }
 
-    clipPath(panePath) {
-        drawRect(
-            color = SsudamColors.WindowSky,
-            topLeft = Offset(paneLeft, paneTop),
-            size = Size(paneWidth, paneHeight),
-        )
+    val isNight = environment.timeOfDay == WindowTimeOfDay.NIGHT
+    val isSunset = environment.timeOfDay == WindowTimeOfDay.SUNSET
+    val isRain = environment.condition == WindowWeatherCondition.RAIN
+    val isSnow = environment.condition == WindowWeatherCondition.SNOW
+    val isCloudy = environment.condition == WindowWeatherCondition.CLOUDY
 
-        drawCircle(
-            color = Color(0xFFF7E5A8),
-            radius = paneWidth * 0.105f,
-            center = Offset(paneLeft + paneWidth * 0.21f, paneTop + paneHeight * 0.15f),
-        )
+    clipPath(panePath) {
+        when (environment.timeOfDay) {
+            WindowTimeOfDay.DAY -> {
+                val skyColor = when (environment.condition) {
+                    WindowWeatherCondition.SUNNY -> SsudamColors.WindowSky
+                    WindowWeatherCondition.CLOUDY -> Color(0xFFD2DFDE)
+                    WindowWeatherCondition.RAIN -> Color(0xFFC4D4D6)
+                    WindowWeatherCondition.SNOW -> Color(0xFFD9E4E8)
+                }
+                drawRect(
+                    color = skyColor,
+                    topLeft = Offset(paneLeft, paneTop),
+                    size = Size(paneWidth, paneHeight),
+                )
+            }
+            WindowTimeOfDay.SUNSET -> {
+                val topSky = if (isRain || isCloudy) Color(0xFFD9BBAE) else Color(0xFFE8BFA5)
+                val midSky = if (isRain || isCloudy) Color(0xFFECD5C2) else Color(0xFFF6D9BA)
+                val botSky = Color(0xFFFAE8CC)
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(topSky, midSky, botSky),
+                        startY = paneTop,
+                        endY = paneBottom,
+                    ),
+                    topLeft = Offset(paneLeft, paneTop),
+                    size = Size(paneWidth, paneHeight),
+                )
+            }
+            WindowTimeOfDay.NIGHT -> {
+                val topSky = if (isRain) Color(0xFF23323B) else Color(0xFF283B45)
+                val botSky = if (isRain) Color(0xFF344750) else Color(0xFF3A525C)
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(topSky, botSky),
+                        startY = paneTop,
+                        endY = paneBottom,
+                    ),
+                    topLeft = Offset(paneLeft, paneTop),
+                    size = Size(paneWidth, paneHeight),
+                )
+            }
+        }
+
+        if (isNight) {
+            val stars = listOf(
+                Triple(0.16f, 0.14f, 0.011f),
+                Triple(0.32f, 0.24f, 0.008f),
+                Triple(0.45f, 0.11f, 0.010f),
+                Triple(0.60f, 0.22f, 0.007f),
+                Triple(0.84f, 0.16f, 0.011f),
+                Triple(0.24f, 0.38f, 0.008f),
+                Triple(0.68f, 0.34f, 0.009f),
+            )
+            val starDim = if (isRain || isCloudy) 0.4f else 1f
+            stars.forEachIndexed { idx, (sx, sy, sr) ->
+                val twinkle = if (idx % 2 == 0) starTwinkle else (1.45f - starTwinkle)
+                drawCircle(
+                    color = Color(0xFFF6EFC8).copy(alpha = (0.75f * twinkle * starDim).coerceIn(0.15f, 0.95f)),
+                    radius = paneWidth * sr,
+                    center = Offset(paneLeft + paneWidth * sx, paneTop + paneHeight * sy),
+                )
+            }
+            if (!isRain) {
+                val moonCenter = Offset(paneLeft + paneWidth * 0.23f, paneTop + paneHeight * 0.17f)
+                val moonRadius = paneWidth * 0.088f
+                drawCircle(
+                    color = Color(0xFFF6E8B8),
+                    radius = moonRadius,
+                    center = moonCenter,
+                )
+                drawCircle(
+                    color = Color(0xFF2D424D),
+                    radius = moonRadius * 0.84f,
+                    center = Offset(moonCenter.x + moonRadius * 0.42f, moonCenter.y - moonRadius * 0.24f),
+                )
+            }
+        } else if (isSunset && !isRain) {
+            drawCircle(
+                color = Color(0xFFF5C784).copy(alpha = if (isCloudy) 0.72f else 0.95f),
+                radius = paneWidth * 0.115f,
+                center = Offset(paneLeft + paneWidth * 0.24f, paneTop + paneHeight * 0.56f),
+            )
+        } else if (environment.condition == WindowWeatherCondition.SUNNY) {
+            drawCircle(
+                color = Color(0xFFF7E5A8),
+                radius = paneWidth * 0.105f,
+                center = Offset(paneLeft + paneWidth * 0.21f, paneTop + paneHeight * 0.15f),
+            )
+        }
 
         val cloudOffsetX = paneWidth * cloudDrift
-        val cloudBaseX = paneLeft + paneWidth * 0.70f + cloudOffsetX
-        val cloudBaseY = paneTop + paneHeight * 0.17f
-        val cloudColor = Color(0xFFF7FAF8)
-        drawCircle(cloudColor, radius = paneWidth * 0.08f, center = Offset(cloudBaseX - paneWidth * 0.065f, cloudBaseY))
-        drawCircle(cloudColor, radius = paneWidth * 0.10f, center = Offset(cloudBaseX, cloudBaseY - paneHeight * 0.028f))
-        drawCircle(cloudColor, radius = paneWidth * 0.072f, center = Offset(cloudBaseX + paneWidth * 0.075f, cloudBaseY))
+        val cloudColor = when {
+            isNight -> Color(0xFF4F6670).copy(alpha = if (isRain) 0.88f else 0.68f)
+            isSunset -> Color(0xFFF6E3D2).copy(alpha = 0.88f)
+            isRain -> Color(0xFFE7EEEF)
+            isCloudy -> Color(0xFFF1F5F4)
+            else -> Color(0xFFF7FAF8)
+        }
+        fun drawCloudCluster(centerXFactor: Float, centerYFactor: Float, scale: Float, driftMultiplier: Float) {
+            val cx = paneLeft + paneWidth * centerXFactor + cloudOffsetX * driftMultiplier
+            val cy = paneTop + paneHeight * centerYFactor
+            drawCircle(cloudColor, radius = paneWidth * 0.08f * scale, center = Offset(cx - paneWidth * 0.065f * scale, cy))
+            drawCircle(cloudColor, radius = paneWidth * 0.10f * scale, center = Offset(cx, cy - paneHeight * 0.028f * scale))
+            drawCircle(cloudColor, radius = paneWidth * 0.072f * scale, center = Offset(cx + paneWidth * 0.075f * scale, cy))
+        }
+        drawCloudCluster(0.70f, 0.17f, 1.0f, 1.0f)
+        if (isCloudy || isRain || isSnow) {
+            drawCloudCluster(0.34f, 0.24f, 0.86f, -0.7f)
+        }
+
+        val backHillColor = when {
+            isNight -> Color(0xFF425B58)
+            isSunset -> Color(0xFFB5BEAE)
+            isSnow -> Color(0xFFD6E3DF)
+            isRain -> Color(0xFFB0C6C0)
+            else -> Color(0xFFC5DDD3)
+        }
+        val frontHillColor = when {
+            isNight -> Color(0xFF334A47)
+            isSunset -> Color(0xFF93A89A)
+            isSnow -> Color(0xFFC5D8D2)
+            isRain -> Color(0xFF96B2AB)
+            else -> Color(0xFFAACBBF)
+        }
 
         val backHill = Path().apply {
             moveTo(paneLeft, paneBottom)
@@ -494,7 +640,7 @@ private fun DrawScope.drawFullBackdropWindow(
             lineTo(paneLeft + paneWidth, paneBottom)
             close()
         }
-        drawPath(backHill, color = Color(0xFFC5DDD3))
+        drawPath(backHill, color = backHillColor)
 
         val frontHill = Path().apply {
             moveTo(paneLeft, paneBottom)
@@ -507,13 +653,27 @@ private fun DrawScope.drawFullBackdropWindow(
             lineTo(paneLeft + paneWidth, paneBottom)
             close()
         }
-        drawPath(frontHill, color = Color(0xFFAACBBF))
+        drawPath(frontHill, color = frontHillColor)
+
+        val trunkColor = if (isNight) Color(0xFF2B3D39) else Color(0xFF6D877E)
+        val treeLight = when {
+            isNight -> Color(0xFF46645B)
+            isSunset -> Color(0xFF7D9C89)
+            isSnow -> Color(0xFF93B3A8)
+            else -> Color(0xFF7FA898)
+        }
+        val treeDark = when {
+            isNight -> Color(0xFF38534B)
+            isSunset -> Color(0xFF6B8A78)
+            isSnow -> Color(0xFF83A498)
+            else -> Color(0xFF6E9888)
+        }
 
         fun drawMiniTree(xFactor: Float, groundY: Float, scale: Float, canopyColor: Color) {
             val tx = paneLeft + paneWidth * xFactor
             val trunkH = paneWidth * 0.045f * scale
             drawLine(
-                color = Color(0xFF6D877E),
+                color = trunkColor,
                 start = Offset(tx, groundY + trunkH * 0.2f),
                 end = Offset(tx, groundY - trunkH),
                 strokeWidth = 2.6.dp.toPx() * scale,
@@ -525,11 +685,11 @@ private fun DrawScope.drawFullBackdropWindow(
                 center = Offset(tx, groundY - trunkH - paneWidth * 0.025f * scale),
             )
         }
-        drawMiniTree(0.13f, paneBottom - paneHeight * 0.22f, 1.0f, Color(0xFF7FA898))
-        drawMiniTree(0.21f, paneBottom - paneHeight * 0.21f, 0.78f, Color(0xFF6E9888))
-        drawMiniTree(0.86f, paneBottom - paneHeight * 0.23f, 0.94f, Color(0xFF7FA898))
+        drawMiniTree(0.13f, paneBottom - paneHeight * 0.22f, 1.0f, treeLight)
+        drawMiniTree(0.21f, paneBottom - paneHeight * 0.21f, 0.78f, treeDark)
+        drawMiniTree(0.86f, paneBottom - paneHeight * 0.23f, 0.94f, treeLight)
 
-        if (birdProgress in -0.15f..1.15f) {
+        if (!isNight && !isRain && birdProgress in -0.15f..1.15f) {
             val bx = paneLeft + paneWidth * birdProgress
             val by = paneTop + paneHeight * 0.29f + sin(birdProgress * 4.0 * PI).toFloat() * paneHeight * 0.012f
             val span = paneWidth * 0.052f
@@ -604,6 +764,41 @@ private fun DrawScope.drawFullBackdropWindow(
                 close()
             }
             drawPath(frontWing, color = Color(0xFF7CA495))
+        }
+
+        if (isRain) {
+            val dropColor = if (isNight) Color(0xAA9FC4D0) else Color(0x99EEF6F8)
+            val dropStroke = 1.6.dp.toPx()
+            val dropCount = 14
+            for (i in 0 until dropCount) {
+                val baseX = ((i * 0.19f + 0.07f) % 1.0f)
+                val fall = ((precipPhase * 1.4f + i * 0.23f) % 1.0f)
+                val rx = paneLeft + paneWidth * baseX - fall * paneWidth * 0.06f
+                val ry = paneTop + paneHeight * (fall * 1.08f - 0.06f)
+                drawLine(
+                    color = dropColor,
+                    start = Offset(rx, ry),
+                    end = Offset(rx - paneWidth * 0.018f, ry + paneHeight * 0.055f),
+                    strokeWidth = dropStroke,
+                    cap = StrokeCap.Round,
+                )
+            }
+        } else if (isSnow) {
+            val flakeColor = if (isNight) Color(0xCCF2F7F9) else Color(0xE6FFFFFF)
+            val flakeCount = 14
+            for (i in 0 until flakeCount) {
+                val baseX = ((i * 0.21f + 0.05f) % 1.0f)
+                val fall = ((precipPhase + i * 0.17f) % 1.0f)
+                val sway = sin((fall * 2.0 * PI + i).toFloat()).toFloat() * paneWidth * 0.018f
+                val fx = paneLeft + paneWidth * baseX + sway
+                val fy = paneTop + paneHeight * (fall * 1.05f - 0.04f)
+                val radius = paneWidth * if (i % 3 == 0) 0.012f else 0.0085f
+                drawCircle(
+                    color = flakeColor,
+                    radius = radius,
+                    center = Offset(fx, fy),
+                )
+            }
         }
     }
 

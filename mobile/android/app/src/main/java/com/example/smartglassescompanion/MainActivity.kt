@@ -37,6 +37,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -505,6 +506,14 @@ class MainActivity : ComponentActivity() {
 
             var tapBounceTrigger by remember { mutableIntStateOf(0) }
             var sheetDetent by remember { mutableStateOf(TranscriptSheetDetent.HALF) }
+            var windowEnvironment by remember { mutableStateOf(WindowEnvironment()) }
+            var windowPreviewOverride by remember { mutableStateOf<WindowEnvironment?>(null) }
+            LaunchedEffect(Unit) {
+                while (true) {
+                    fetchWindowWeather(this@MainActivity)?.let { windowEnvironment = it }
+                    kotlinx.coroutines.delay(600_000L)
+                }
+            }
             LaunchedEffect(displayTranscript.isNotEmpty()) {
                 if (displayTranscript.isNotEmpty()) sheetDetent = TranscriptSheetDetent.HALF
             }
@@ -603,6 +612,7 @@ class MainActivity : ComponentActivity() {
                             mood = sproutMood,
                             sheetDetent = activeDetent,
                             tapBounceTrigger = tapBounceTrigger,
+                            environment = windowPreviewOverride ?: windowEnvironment,
                         )
                         if (activeDetent != TranscriptSheetDetent.FULL) {
                             val potTapInteraction = remember { MutableInteractionSource() }
@@ -967,6 +977,41 @@ class MainActivity : ComponentActivity() {
                                                         verticalArrangement = Arrangement.spacedBy(10.dp),
                                                     ) {
                                             Text(displayRoute, fontSize = 14.sp)
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .horizontalScroll(rememberScrollState()),
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                val previewOptions = listOf(
+                                                    "실제" to null,
+                                                    "맑음" to WindowEnvironment(WindowWeatherCondition.SUNNY, WindowTimeOfDay.DAY),
+                                                    "흐림" to WindowEnvironment(WindowWeatherCondition.CLOUDY, WindowTimeOfDay.DAY),
+                                                    "비" to WindowEnvironment(WindowWeatherCondition.RAIN, WindowTimeOfDay.DAY),
+                                                    "눈" to WindowEnvironment(WindowWeatherCondition.SNOW, WindowTimeOfDay.DAY),
+                                                    "노을" to WindowEnvironment(WindowWeatherCondition.SUNNY, WindowTimeOfDay.SUNSET),
+                                                    "밤" to WindowEnvironment(WindowWeatherCondition.SUNNY, WindowTimeOfDay.NIGHT),
+                                                )
+                                                previewOptions.forEach { (label, env) ->
+                                                    val active = windowPreviewOverride == env
+                                                    Surface(
+                                                        shape = RoundedCornerShape(50),
+                                                        color = if (active) SsudamColors.SagePrimary else SsudamColors.WallWarm,
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(50))
+                                                            .clickable { windowPreviewOverride = env },
+                                                    ) {
+                                                        Text(
+                                                            text = label,
+                                                            fontSize = 12.sp,
+                                                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                                            color = if (active) Color.White else SsudamColors.TextSecondary,
+                                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                                        )
+                                                    }
+                                                }
+                                            }
                                             OutlinedButton(
                                                 enabled = !sessionState.active && !sessionState.starting && !sessionState.stopping,
                                                 onClick = {
