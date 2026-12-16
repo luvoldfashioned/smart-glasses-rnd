@@ -418,6 +418,7 @@ class MainActivity : ComponentActivity() {
                     }
                     bleObserver = null
                     isGlassesReady = false
+                    bleStatus = ""
                     captureNextBleSample.set(false)
                     observer.release()
                 }
@@ -600,19 +601,35 @@ class MainActivity : ComponentActivity() {
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
+                                    val isGlassesConnecting =
+                                        bleStatus.contains("연결 중") || bleStatus.contains("탐색 중")
                                     val badgeDotColor = when {
                                         sessionState.active -> SsudamColors.Terracotta
+                                        isGlassesReady -> SsudamColors.StatusConnected
+                                        isGlassesConnecting -> SsudamColors.StatusPending
+                                        else -> SsudamColors.StatusDisconnected
+                                    }
+                                    val badgeContainerColor = when {
+                                        sessionState.active -> Color(0xF5FBF1EE)
+                                        isGlassesReady -> Color(0xF0E8F5EE)
+                                        isGlassesConnecting -> Color(0xF5FCF6E8)
+                                        else -> Color(0xF0EEEDE8)
+                                    }
+                                    val badgeTextColor = when {
+                                        sessionState.active -> SsudamColors.TerracottaDark
                                         isGlassesReady -> SsudamColors.SagePrimary
+                                        isGlassesConnecting -> Color(0xFF7A5610)
                                         else -> SsudamColors.TextSecondary
                                     }
                                     val badgeText = when {
                                         sessionState.active -> "대화 중"
                                         isGlassesReady -> "안경 연결됨"
-                                        else -> "안경 확인"
+                                        isGlassesConnecting -> "연결 중"
+                                        else -> "안경 미연결"
                                     }
                                     Surface(
                                         shape = RoundedCornerShape(50),
-                                        color = Color(0xF0F4F8F6),
+                                        color = badgeContainerColor,
                                         shadowElevation = 1.dp,
                                     ) {
                                         Row(
@@ -630,7 +647,7 @@ class MainActivity : ComponentActivity() {
                                                 text = badgeText,
                                                 fontSize = 13.sp,
                                                 fontWeight = FontWeight.SemiBold,
-                                                color = SsudamColors.TextPrimary,
+                                                color = badgeTextColor,
                                             )
                                         }
                                     }

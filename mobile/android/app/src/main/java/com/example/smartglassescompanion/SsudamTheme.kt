@@ -41,6 +41,9 @@ internal object SsudamColors {
     val GlassesFrame = Color(0xFF1E3A32)
     val TextPrimary = Color(0xFF1D2421)
     val TextSecondary = Color(0xFF5A6661)
+    val StatusConnected = Color(0xFF2E9E5B)
+    val StatusPending = Color(0xFFD99B26)
+    val StatusDisconnected = Color(0xFFA8ADA9)
 }
 
 internal val SsudamFontFamily = FontFamily(
