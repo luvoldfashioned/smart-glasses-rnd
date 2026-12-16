@@ -1,21 +1,26 @@
 package com.example.smartglassescompanion
 
 import android.os.Build
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -27,7 +32,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.time.OffsetDateTime
@@ -48,6 +56,31 @@ private fun formatSessionTime(iso: String): String {
 }
 
 @Composable
+private fun HistoryPillButton(
+    label: String,
+    containerColor: Color,
+    contentColor: Color,
+    elevated: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = if (enabled) containerColor else containerColor.copy(alpha = 0.55f),
+        shadowElevation = if (elevated && enabled) 1.dp else 0.dp,
+        modifier = Modifier.clickable(enabled = enabled, onClick = onClick),
+    ) {
+        Text(
+            text = label,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = if (enabled) contentColor else contentColor.copy(alpha = 0.6f),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+        )
+    }
+}
+
+@Composable
 internal fun SessionHistoryScreen(onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
     var sessions by remember { mutableStateOf<List<SessionSummaryItem>?>(null) }
@@ -63,7 +96,7 @@ internal fun SessionHistoryScreen(onClose: () -> Unit) {
             errorMessage = null
             val loaded = fetchServerSessions()
             if (loaded == null) {
-                errorMessage = "지난 대화 목록을 불러오지 못했어요"
+                errorMessage = "이야기 목록을 불러오지 못했어요"
             } else {
                 sessions = loaded
             }
@@ -79,73 +112,188 @@ internal fun SessionHistoryScreen(onClose: () -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .safeDrawingPadding()
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         val detail = selectedDetail
         if (detail == null) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = "지난 대화",
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f),
-                )
-                OutlinedButton(enabled = !isLoading, onClick = { loadSessions() }) {
-                    Text("새로고침")
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SsudamAvatarBadge(size = 32.dp)
+                    Text(
+                        text = "지난 이야기",
+                        fontSize = 24.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = SsudamColors.SagePrimary,
+                    )
                 }
-                Button(onClick = onClose) {
-                    Text("닫기")
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    HistoryPillButton(
+                        label = "새로고침",
+                        containerColor = SsudamColors.CardSurface,
+                        contentColor = SsudamColors.TextPrimary,
+                        elevated = true,
+                        enabled = !isLoading,
+                        onClick = { loadSessions() },
+                    )
+                    HistoryPillButton(
+                        label = "닫기",
+                        containerColor = SsudamColors.SagePrimary,
+                        contentColor = Color.White,
+                        onClick = onClose,
+                    )
                 }
             }
 
-            errorMessage?.let { Text(it, fontSize = 16.sp) }
+            errorMessage?.let { message ->
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    color = Color(0xFFFBECE8),
+                ) {
+                    Text(
+                        text = message,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = SsudamColors.Terracotta,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    )
+                }
+            }
 
             when {
                 isLoading && sessions == null -> {
-                    Text("불러오는 중...", fontSize = 18.sp)
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(24.dp),
+                        color = SsudamColors.CardSurface,
+                        shadowElevation = 1.dp,
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 24.dp, vertical = 32.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            SsudamAvatarBadge(size = 56.dp)
+                            Text(
+                                text = "이야기를 불러오고 있어요...",
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = SsudamColors.TextSecondary,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
                 }
                 sessions?.isEmpty() == true -> {
-                    Text("저장된 지난 대화가 없어요", fontSize = 18.sp)
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(24.dp),
+                        color = SsudamColors.CardSurface,
+                        shadowElevation = 1.dp,
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 24.dp, vertical = 32.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            SsudamAvatarBadge(size = 56.dp)
+                            Text(
+                                text = "아직 담긴 이야기가 없어요\n오늘 첫 이야기를 나눠 볼까요?",
+                                fontSize = 17.sp,
+                                lineHeight = 25.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = SsudamColors.TextSecondary,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
                 }
                 else -> {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(bottom = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         items(sessions.orEmpty(), key = { it.sessionId }) { item ->
-                            OutlinedCard(
-                                modifier = Modifier.fillMaxWidth(),
-                                onClick = {
-                                    scope.launch {
-                                        isLoading = true
-                                        errorMessage = null
-                                        val loaded = fetchServerSessionDetail(item.sessionId)
-                                        if (loaded == null) {
-                                            errorMessage = "대화 상세를 불러오지 못했어요"
-                                        } else {
-                                            selectedDetail = loaded
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        scope.launch {
+                                            isLoading = true
+                                            errorMessage = null
+                                            val loaded = fetchServerSessionDetail(item.sessionId)
+                                            if (loaded == null) {
+                                                errorMessage = "이야기 상세를 불러오지 못했어요"
+                                            } else {
+                                                selectedDetail = loaded
+                                            }
+                                            isLoading = false
                                         }
-                                        isLoading = false
-                                    }
-                                },
+                                    },
+                                shape = RoundedCornerShape(22.dp),
+                                color = SsudamColors.CardSurface,
+                                shadowElevation = 1.dp,
                             ) {
-                                Column(
-                                    modifier = Modifier.padding(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(IntrinsicSize.Min)
+                                        .padding(16.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    Text(
-                                        text = "${formatSessionTime(item.startedAt)} · ${item.turnCount}턴",
-                                        fontSize = 14.sp,
+                                    Box(
+                                        modifier = Modifier
+                                            .width(4.dp)
+                                            .fillMaxHeight()
+                                            .clip(RoundedCornerShape(50))
+                                            .background(Color(0xFFA9CBBF))
                                     )
-                                    Text(
-                                        text = item.summary.ifBlank { "요약 없음" },
-                                        fontSize = 18.sp,
-                                    )
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = formatSessionTime(item.startedAt),
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = SsudamColors.SagePrimary,
+                                            )
+                                            Text(
+                                                text = "대화 ${item.turnCount}번",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = SsudamColors.TextSecondary,
+                                            )
+                                        }
+                                        Text(
+                                            text = item.summary.ifBlank { "요약 없음" },
+                                            fontSize = 17.sp,
+                                            lineHeight = 26.sp,
+                                            fontWeight = FontWeight.Normal,
+                                            color = SsudamColors.TextPrimary,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -158,54 +306,80 @@ internal fun SessionHistoryScreen(onClose: () -> Unit) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                OutlinedButton(enabled = !isDeleting, onClick = { selectedDetail = null }) {
-                    Text("목록으로")
-                }
-                Button(
+                HistoryPillButton(
+                    label = "← 목록으로",
+                    containerColor = SsudamColors.CardSurface,
+                    contentColor = SsudamColors.TextPrimary,
+                    elevated = true,
+                    enabled = !isDeleting,
+                    onClick = { selectedDetail = null },
+                )
+                HistoryPillButton(
+                    label = if (isDeleting) "삭제 중..." else "삭제",
+                    containerColor = Color(0xFFFBECE8),
+                    contentColor = SsudamColors.Terracotta,
                     enabled = !isDeleting,
                     onClick = { confirmDeleteId = detail.sessionId },
+                )
+            }
+
+            errorMessage?.let { message ->
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    color = Color(0xFFFBECE8),
                 ) {
-                    Text(if (isDeleting) "삭제 중..." else "이 대화 삭제")
+                    Text(
+                        text = message,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = SsudamColors.Terracotta,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    )
                 }
             }
 
-            errorMessage?.let { Text(it, fontSize = 16.sp) }
-
-            OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(22.dp),
+                color = SsudamColors.SageTint,
+            ) {
                 Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
                         text = formatSessionTime(detail.startedAt),
-                        fontSize = 14.sp,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SsudamColors.SagePrimary,
                     )
                     Text(
                         text = detail.summary.ifBlank { "요약 없음" },
-                        fontSize = 18.sp,
+                        fontSize = 17.sp,
+                        lineHeight = 26.sp,
                         fontWeight = FontWeight.Medium,
+                        color = SsudamColors.TextPrimary,
                     )
                 }
             }
 
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 items(detail.turns, key = { it.turnNo }) { turn ->
-                    OutlinedCard(modifier = Modifier.fillMaxWidth()) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text("${turn.turnNo}턴", fontSize = 14.sp)
-                            if (turn.userText.isNotEmpty()) {
-                                Text("나: ${turn.userText}", fontSize = 18.sp)
-                            }
-                            if (turn.assistantText.isNotEmpty()) {
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text("말벗: ${turn.assistantText}", fontSize = 18.sp)
-                            }
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (turn.userText.isNotEmpty()) {
+                            ChatBubbleRow(
+                                item = ChatBubbleItem(ChatSpeaker.USER, turn.userText),
+                            )
+                        }
+                        if (turn.assistantText.isNotEmpty()) {
+                            ChatBubbleRow(
+                                item = ChatBubbleItem(ChatSpeaker.ASSISTANT, turn.assistantText),
+                            )
                         }
                     }
                 }
@@ -217,8 +391,22 @@ internal fun SessionHistoryScreen(onClose: () -> Unit) {
     if (targetDeleteId != null) {
         AlertDialog(
             onDismissRequest = { if (!isDeleting) confirmDeleteId = null },
-            title = { Text("이 대화를 삭제할까요?") },
-            text = { Text("삭제하면 목록에서 사라지고 다음 대화 기억에서도 제외됩니다.") },
+            containerColor = SsudamColors.PaperBg,
+            titleContentColor = SsudamColors.TextPrimary,
+            textContentColor = SsudamColors.TextSecondary,
+            title = {
+                Text(
+                    text = "이 이야기를 지울까요?",
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Text(
+                    text = "지우면 목록에서 사라지고 다음 대화 기억에서도 제외됩니다.",
+                    fontSize = 15.sp,
+                    lineHeight = 22.sp,
+                )
+            },
             confirmButton = {
                 TextButton(
                     enabled = !isDeleting,
@@ -232,13 +420,17 @@ internal fun SessionHistoryScreen(onClose: () -> Unit) {
                                 loadSessions()
                             } else {
                                 confirmDeleteId = null
-                                errorMessage = "대화를 삭제하지 못했어요"
+                                errorMessage = "이야기를 지우지 못했어요"
                             }
                             isDeleting = false
                         }
                     },
                 ) {
-                    Text("삭제")
+                    Text(
+                        text = "지우기",
+                        fontWeight = FontWeight.Bold,
+                        color = SsudamColors.Terracotta,
+                    )
                 }
             },
             dismissButton = {
@@ -246,7 +438,10 @@ internal fun SessionHistoryScreen(onClose: () -> Unit) {
                     enabled = !isDeleting,
                     onClick = { confirmDeleteId = null },
                 ) {
-                    Text("취소")
+                    Text(
+                        text = "취소",
+                        color = SsudamColors.TextSecondary,
+                    )
                 }
             },
         )
