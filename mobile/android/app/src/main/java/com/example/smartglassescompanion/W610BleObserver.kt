@@ -732,6 +732,9 @@ internal class W610BleObserver(
                 val fingerprint = MessageDigest.getInstance("SHA-256").digest(value)
                     .take(6).joinToString("") { "%02x".format(it.toInt() and 0xff) }
                 Log.i(TAG, "Device report: bytes=20 command=$command type=0x$eventType fingerprint=$fingerprint")
+            } else if (command == "0x73" && value.size in 7..16) {
+                val hex = value.joinToString("-") { "%02X".format(it) }
+                Log.i(TAG, "Other assistant notification: bytes=${value.size} command=$command hex=$hex")
             } else {
                 Log.i(TAG, "Other assistant notification: bytes=${value.size} command=$command")
             }

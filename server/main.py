@@ -1,10 +1,14 @@
 from datetime import datetime
+import logging
 import os
+import time
+from typing import Literal
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Response
 from google import genai
 from google.genai import errors, types
+import httpx
 from httpx import RequestError
 from pydantic import BaseModel
 
@@ -13,11 +17,14 @@ from prompts import (
     CompanionReply,
     LIVE_COMPANION_SYSTEM_PROMPT,
     SENIOR_COMPANION_SYSTEM_PROMPT,
-    SESSION_SUMMARY_SYSTEM_PROMPT,
+    SESSION_ANALYSIS_SYSTEM_PROMPT,
+    SessionAnalysis,
+    WEEKDAY_LABELS_KO,
     build_live_system_instruction,
 )
 
 load_dotenv()
+logger = logging.getLogger("uvicorn.error")
 
 SUMMARY_MODEL = "gemini-3.5-flash-lite"
 LIVE_VOICE_NAME = "Sulafat"
@@ -38,6 +45,96 @@ END_CONVERSATION_TOOL = types.Tool(
 app = FastAPI(title="Smart Glasses Companion API")
 
 conversation_logs: list[dict] = []
+WEATHER_CACHE_TTL_SECONDS = 600.0
+_weather_cache: dict[tuple[str, str, str], tuple[float, str]] = {}
+
+
+def _describe_wmo_code(code: int) -> str:
+    if code == 0:
+        return "맑음"
+    if code in (1, 2, 3):
+        return "구름 많음"
+    if code in (45, 48):
+        return "안개"
+    if 51 <= code <= 57:
+        return "이슬비"
+    if 61 <= code <= 67:
+        return "비"
+    if 71 <= code <= 77:
+        return "눈"
+    if 80 <= code <= 82:
+        return "소나기"
+    if code in (85, 86):
+        return "눈보라"
+    if 95 <= code <= 99:
+        return "천둥번개"
+    return "흐림"
+
+
+def _get_current_weather_summary(
+    lat: float | None = None,
+    lon: float | None = None,
+    city: str | None = None,
+) -> str | None:
+    now_mono = time.monotonic()
+    if lat is not None and lon is not None and -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0:
+        lat_str = f"{lat:.2f}"
+        lon_str = f"{lon:.2f}"
+        city_label = (city or "").strip()[:24] or "현재 위치"
+    else:
+        city_label = os.getenv("SSUDAM_WEATHER_CITY", "서울").strip() or "서울"
+        lat_str = os.getenv("SSUDAM_WEATHER_LAT", "37.5665").strip() or "37.5665"
+        lon_str = os.getenv("SSUDAM_WEATHER_LON", "126.9780").strip() or "126.9780"
+
+    cache_key = (lat_str, lon_str, city_label)
+    cached = _weather_cache.get(cache_key)
+    if cached is not None and (now_mono - cached[0]) < WEATHER_CACHE_TTL_SECONDS:
+        return cached[1]
+    try:
+        resp = httpx.get(
+            "https://api.open-meteo.com/v1/forecast",
+            params={
+                "latitude": lat_str,
+                "longitude": lon_str,
+                "current": "temperature_2m,apparent_temperature,weather_code",
+                "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
+                "forecast_days": 3,
+                "timezone": "Asia/Seoul",
+            },
+            timeout=2.0,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+        current = payload.get("current") or {}
+        temp = float(current["temperature_2m"])
+        feels = float(current.get("apparent_temperature", temp))
+        desc = _describe_wmo_code(int(current["weather_code"]))
+        lines = [f"{city_label} 기준 현재: {desc}, 기온 {temp:.1f}°C (체감 {feels:.1f}°C)"]
+
+        daily = payload.get("daily") or {}
+        dates = daily.get("time") or []
+        d_codes = daily.get("weather_code") or []
+        t_mins = daily.get("temperature_2m_min") or []
+        t_maxs = daily.get("temperature_2m_max") or []
+        pops = daily.get("precipitation_probability_max") or []
+        for idx, day_label in enumerate(("오늘", "내일", "모레")):
+            if idx >= len(dates) or idx >= len(d_codes) or idx >= len(t_mins) or idx >= len(t_maxs):
+                break
+            date_parts = str(dates[idx]).split("-")
+            mm_dd = f"{int(date_parts[1])}/{int(date_parts[2])}" if len(date_parts) == 3 else str(dates[idx])
+            d_desc = _describe_wmo_code(int(d_codes[idx]))
+            t_min = float(t_mins[idx])
+            t_max = float(t_maxs[idx])
+            pop_val = pops[idx] if idx < len(pops) and pops[idx] is not None else None
+            pop_suffix = f", 강수확률 {int(pop_val)}%" if pop_val is not None else ""
+            lines.append(f"{day_label}({mm_dd}): {d_desc}, 최저 {t_min:.0f}°C / 최고 {t_max:.0f}°C{pop_suffix}")
+
+        summary = "\n".join(lines)
+        _weather_cache[cache_key] = (now_mono, summary)
+        return summary
+    except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
+        logger.warning("Weather lookup failed (%s)", type(exc).__name__)
+        return None
 
 
 class UserMessageRequest(BaseModel):
@@ -53,6 +150,33 @@ class CompleteSessionRequest(BaseModel):
     summary: str | None = None
 
 
+class FamilyNoteCreateRequest(BaseModel):
+    content: str
+    author: str = "가족"
+
+
+class MemoryFactUpdateRequest(BaseModel):
+    content: str | None = None
+    status: Literal["완료", "예정", "미확인"] | None = None
+    event_at: str | None = None
+    place: str | None = None
+
+
+class RoutineCreateRequest(BaseModel):
+    title: str
+    time_of_day: Literal["아침", "점심", "저녁", "언제나"] = "언제나"
+    weekdays: list[int] = [0, 1, 2, 3, 4, 5, 6]
+    enabled: bool = True
+
+
+class RoutineUpdateRequest(BaseModel):
+    title: str | None = None
+    time_of_day: Literal["아침", "점심", "저녁", "언제나"] | None = None
+    weekdays: list[int] | None = None
+    enabled: bool | None = None
+    completed_today: bool | None = None
+
+
 def _fallback_summary(turns: list[dict]) -> str:
     for turn in reversed(turns):
         user_text = (turn.get("user_text") or "").strip()
@@ -63,31 +187,67 @@ def _fallback_summary(turns: list[dict]) -> str:
     return ""
 
 
-def _summarize_turns(turns: list[dict]) -> str:
+def _analyze_turns(
+    turns: list[dict],
+    existing_keys: list[str] | None = None,
+    pending_routines: list[dict] | None = None,
+) -> tuple[str, list[dict], list[str]]:
     if not turns:
-        return ""
+        return "", [], []
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key or api_key == "your_api_key_here":
-        return _fallback_summary(turns)
+        return _fallback_summary(turns), [], []
 
+    now = datetime.now()
+    context_lines = [f"기준 날짜: {now.strftime('%Y-%m-%d')} ({WEEKDAY_LABELS_KO[now.weekday()]}요일)"]
+    if existing_keys:
+        context_lines.append(
+            f"기존 fact_key 목록(같은 주제면 그대로 재사용): {', '.join(existing_keys)}"
+        )
+    if pending_routines:
+        context_lines.append("오늘 미완료 루틴 목록(대화에서 완료 확인 시 id만 completed_routine_ids에 포함):")
+        context_lines.extend(
+            f"- {r['routine_id']}: {r['title']} ({r['time_of_day']})"
+            for r in pending_routines
+        )
     dialogue_text = "\n".join(
-        f"{t['turn_no']}턴 - 어르신: {t.get('user_text', '')} / 말벗: {t.get('assistant_text', '')}"
-        for t in turns
-    )
-    try:
-        with genai.Client(api_key=api_key) as client:
-            result = client.models.generate_content(
-                model=SUMMARY_MODEL,
-                contents=dialogue_text,
-                config=types.GenerateContentConfig(
-                    system_instruction=SESSION_SUMMARY_SYSTEM_PROMPT,
-                    temperature=0.2,
-                ),
+        context_lines
+        + [
+            (
+                f"첫인사 - 말벗: {t.get('assistant_text', '')}"
+                if t["turn_no"] == 0
+                else f"{t['turn_no']}턴 - 어르신: {t.get('user_text', '')} / 말벗: {t.get('assistant_text', '')}"
             )
-        summary = (result.text or "").strip()
-        return summary or _fallback_summary(turns)
-    except (errors.APIError, RequestError):
-        return _fallback_summary(turns)
+            for t in turns
+        ]
+    )
+    for attempt in range(2):
+        try:
+            with genai.Client(api_key=api_key) as client:
+                result = client.models.generate_content(
+                    model=SUMMARY_MODEL,
+                    contents=dialogue_text,
+                    config=types.GenerateContentConfig(
+                        system_instruction=SESSION_ANALYSIS_SYSTEM_PROMPT,
+                        response_mime_type="application/json",
+                        response_schema=SessionAnalysis,
+                        temperature=0.2,
+                    ),
+                )
+            parsed = SessionAnalysis.model_validate_json(result.text or "")
+            summary = parsed.summary.strip() or _fallback_summary(turns)
+            return summary, [fact.model_dump() for fact in parsed.facts], parsed.completed_routine_ids
+        except (errors.APIError, RequestError, ValueError) as exc:
+            code = getattr(exc, "code", None)
+            logger.warning(
+                "Session analysis attempt %d failed (%s, code=%s)",
+                attempt + 1,
+                type(exc).__name__,
+                code,
+            )
+            if attempt == 0:
+                time.sleep(0.5)
+    return _fallback_summary(turns), [], []
 
 
 @app.get("/health")
@@ -102,8 +262,8 @@ def create_session():
 
 @app.put("/v1/sessions/{session_id}/turns/{turn_no}")
 def upsert_session_turn(session_id: str, turn_no: int, request: TurnUpsertRequest):
-    if turn_no < 1:
-        raise HTTPException(status_code=422, detail="turn_no must be >= 1.")
+    if turn_no < 0:
+        raise HTTPException(status_code=422, detail="turn_no must be >= 0.")
     turn = storage.upsert_turn(
         session_id=session_id,
         turn_no=turn_no,
@@ -133,11 +293,33 @@ def complete_session(session_id: str, request: CompleteSessionRequest | None = N
     session = storage.get_session(session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="Session not found.")
+    now = datetime.now()
     if request and request.summary is not None:
         summary = request.summary.strip()
+        extracted_facts: list[dict] = []
+        completed_routine_ids: list[str] = []
     else:
-        summary = _summarize_turns(session["turns"])
-    return storage.complete_session(session_id, summary)
+        existing_keys = [fact["fact_key"] for fact in storage.list_memory_facts(limit=20)]
+        pending_routines = storage.list_today_pending_routines(now.date())
+        summary, extracted_facts, completed_routine_ids = _analyze_turns(
+            session["turns"],
+            existing_keys=existing_keys,
+            pending_routines=pending_routines,
+        )
+    result = storage.complete_session(session_id, summary)
+    saved_facts = (
+        storage.upsert_memory_facts(session_id, extracted_facts)
+        if extracted_facts
+        else []
+    )
+    marked_routines = (
+        storage.mark_routines_completed(completed_routine_ids, now.strftime("%Y-%m-%d"))
+        if completed_routine_ids
+        else []
+    )
+    if any(t["turn_no"] >= 1 for t in session["turns"]):
+        storage.mark_family_notes_delivered_before(session["started_at"])
+    return {**result, "facts": saved_facts, "completed_routine_ids": marked_routines}
 
 
 @app.delete("/v1/sessions/{session_id}")
@@ -147,13 +329,182 @@ def delete_session(session_id: str):
     return {"deleted": True}
 
 
+@app.post("/v1/family-notes", status_code=201)
+def create_family_note(request: FamilyNoteCreateRequest):
+    content = request.content.strip()
+    if not content:
+        raise HTTPException(status_code=422, detail="content must not be empty.")
+    author = request.author.strip() or "가족"
+    return storage.create_family_note(content=content, author=author)
+
+
+@app.get("/v1/family-notes")
+def list_family_notes(include_delivered: bool = False):
+    return {"notes": storage.list_family_notes(include_delivered=include_delivered)}
+
+
+@app.delete("/v1/family-notes/{note_id}")
+def delete_family_note(note_id: str):
+    if not storage.delete_family_note(note_id):
+        raise HTTPException(status_code=404, detail="Family note not found.")
+    return {"deleted": True}
+
+
+@app.post("/v1/family-notes/{note_id}/resend")
+def resend_family_note(note_id: str):
+    note = storage.reset_family_note_delivery(note_id)
+    if note is None:
+        raise HTTPException(status_code=404, detail="Family note not found.")
+    return note
+
+
+@app.get("/v1/memory-facts")
+def list_memory_facts(category: str | None = None):
+    return {"facts": storage.list_memory_facts(category=category)}
+
+
+@app.patch("/v1/memory-facts/{fact_id}")
+def update_memory_fact(fact_id: str, request: MemoryFactUpdateRequest):
+    cleaned_content: str | None = None
+    if request.content is not None:
+        cleaned_content = request.content.strip()
+        if not cleaned_content:
+            raise HTTPException(status_code=422, detail="content must not be empty.")
+    next_event_at: str | None | object = storage._UNSET
+    if "event_at" in request.model_fields_set:
+        try:
+            next_event_at = storage.normalize_event_at(request.event_at)
+        except ValueError:
+            raise HTTPException(
+                status_code=422,
+                detail="event_at must be YYYY-MM-DD or YYYY-MM-DDTHH:MM.",
+            ) from None
+    next_place: str | None | object = storage._UNSET
+    if "place" in request.model_fields_set:
+        next_place = storage._normalize_optional_text(request.place)
+    fact = storage.update_memory_fact(
+        fact_id,
+        content=cleaned_content,
+        status=request.status,
+        event_at=next_event_at,
+        place=next_place,
+    )
+    if fact is None:
+        raise HTTPException(status_code=404, detail="Memory fact not found.")
+    return fact
+
+
+@app.delete("/v1/memory-facts/{fact_id}")
+def delete_memory_fact(fact_id: str):
+    if not storage.delete_memory_fact(fact_id):
+        raise HTTPException(status_code=404, detail="Memory fact not found.")
+    return {"deleted": True}
+
+
+@app.get("/v1/routines")
+def list_routines():
+    return {"routines": storage.list_routines()}
+
+
+@app.post("/v1/routines", status_code=201)
+def create_routine(request: RoutineCreateRequest):
+    title = request.title.strip()
+    if not title:
+        raise HTTPException(status_code=422, detail="title must not be empty.")
+    try:
+        return storage.create_routine(
+            title=title,
+            time_of_day=request.time_of_day,
+            weekdays=request.weekdays,
+            enabled=request.enabled,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+
+
+@app.patch("/v1/routines/{routine_id}")
+def update_routine(routine_id: str, request: RoutineUpdateRequest):
+    next_title: str | object = storage._UNSET
+    if "title" in request.model_fields_set:
+        if request.title is None or not request.title.strip():
+            raise HTTPException(status_code=422, detail="title must not be empty.")
+        next_title = request.title.strip()
+    next_slot: str | object = storage._UNSET
+    if "time_of_day" in request.model_fields_set:
+        if request.time_of_day is None:
+            raise HTTPException(status_code=422, detail="time_of_day must not be null.")
+        next_slot = request.time_of_day
+    next_weekdays: list[int] | object = storage._UNSET
+    if "weekdays" in request.model_fields_set:
+        if request.weekdays is None:
+            raise HTTPException(status_code=422, detail="weekdays must not be empty.")
+        try:
+            next_weekdays = storage.normalize_weekdays(request.weekdays)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+    next_enabled: bool | object = storage._UNSET
+    if "enabled" in request.model_fields_set:
+        if request.enabled is None:
+            raise HTTPException(status_code=422, detail="enabled must not be null.")
+        next_enabled = request.enabled
+    next_completed: bool | object = storage._UNSET
+    if "completed_today" in request.model_fields_set:
+        if request.completed_today is None:
+            raise HTTPException(status_code=422, detail="completed_today must not be null.")
+        next_completed = request.completed_today
+    try:
+        routine = storage.update_routine(
+            routine_id,
+            title=next_title,
+            time_of_day=next_slot,
+            weekdays=next_weekdays,
+            enabled=next_enabled,
+            completed_today=next_completed,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    if routine is None:
+        raise HTTPException(status_code=404, detail="Routine not found.")
+    return routine
+
+
+@app.delete("/v1/routines/{routine_id}")
+def delete_routine(routine_id: str):
+    if not storage.delete_routine(routine_id):
+        raise HTTPException(status_code=404, detail="Routine not found.")
+    return {"deleted": True}
+
+
 @app.post("/v1/live-tokens")
-def create_live_token(response: Response, manual_activity: bool = False):
+def create_live_token(
+    response: Response,
+    manual_activity: bool = False,
+    lat: float | None = None,
+    lon: float | None = None,
+    city: str | None = None,
+):
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key or api_key == "your_api_key_here":
         raise HTTPException(status_code=503, detail="GEMINI_API_KEY is not configured.")
 
-    system_instruction = build_live_system_instruction(storage.get_recent_summaries(limit=3))
+    now = datetime.now()
+    pending_notes = storage.list_family_notes(include_delivered=False, limit=3)
+    memory_facts = [
+        fact
+        for fact in storage.list_memory_facts(limit=10)
+        if not (fact.get("category") in ("meal", "medication") and fact.get("status") == "완료")
+    ]
+    due_routines = storage.list_due_routines(now)
+    upcoming_routines = storage.list_upcoming_today_routines(now)
+    system_instruction = build_live_system_instruction(
+        storage.get_recent_summaries(limit=3),
+        family_notes=pending_notes,
+        memory_facts=memory_facts,
+        current_time=now,
+        current_weather=_get_current_weather_summary(lat=lat, lon=lon, city=city),
+        due_routines=due_routines,
+        upcoming_routines=upcoming_routines,
+    )
 
     try:
         with genai.Client(api_key=api_key, http_options={"api_version": "v1beta"}) as client:

@@ -11,16 +11,28 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -57,6 +69,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -429,6 +442,14 @@ class MainActivity : ComponentActivity() {
             ) { granted ->
                 status = if (granted) "마이크 사용 허용됨" else "마이크 사용이 거부됐어요"
             }
+            val requestCoarseLocation = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestPermission()
+            ) {}
+            LaunchedEffect(Unit) {
+                if (checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                    requestCoarseLocation.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+                }
+            }
             val requestNotifications = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestPermission()
             ) {
@@ -499,10 +520,42 @@ class MainActivity : ComponentActivity() {
                 statusText = displayLiveStatus,
             )
 
+            var lastBackPressAt by remember { mutableLongStateOf(0L) }
+            BackHandler(enabled = !showHistory) {
+                if (showDevTools) {
+                    showDevTools = false
+                    return@BackHandler
+                }
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastBackPressAt <= 2_000L) {
+                    finish()
+                } else {
+                    lastBackPressAt = now
+                    Toast.makeText(
+                        this@MainActivity,
+                        "한 번 더 누르면 앱이 종료돼요",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            }
+
             SsudamTheme {
-                if (showHistory) {
+                AnimatedContent(
+                    targetState = showHistory,
+                    label = "rootScreen",
+                    transitionSpec = {
+                        if (targetState) {
+                            (slideInHorizontally(tween(240)) { it / 5 } + fadeIn(tween(220))) togetherWith
+                                fadeOut(tween(160))
+                        } else {
+                            fadeIn(tween(200)) togetherWith
+                                (slideOutHorizontally(tween(220)) { it / 5 } + fadeOut(tween(180)))
+                        }
+                    },
+                ) { dashboardOpen ->
+                if (dashboardOpen) {
                     Surface(modifier = Modifier.fillMaxSize(), color = SsudamColors.PaperBg) {
-                        SessionHistoryScreen(onClose = { showHistory = false })
+                        CaregiverDashboardScreen(onClose = { showHistory = false })
                     }
                 } else {
                     val hasSheet = displayTranscript.isNotEmpty() || showDevTools
@@ -636,9 +689,11 @@ class MainActivity : ComponentActivity() {
                                         color = badgeContainerColor,
                                         border = if (isGlassesDisconnected) BorderStroke(1.dp, Color(0xFFD0D5D1)) else null,
                                         shadowElevation = if (isGlassesDisconnected) 2.dp else 1.dp,
-                                        modifier = Modifier.clickable(enabled = canReconnectGlasses) {
-                                            bleObserver?.reconnectNow()
-                                        },
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .clickable(enabled = canReconnectGlasses) {
+                                                bleObserver?.reconnectNow()
+                                            },
                                     ) {
                                         Row(
                                             modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
@@ -667,12 +722,14 @@ class MainActivity : ComponentActivity() {
                                         shape = RoundedCornerShape(50),
                                         color = if (historyEnabled) Color(0xF7FFFFFF) else Color(0x99FFFFFF),
                                         shadowElevation = if (historyEnabled) 1.dp else 0.dp,
-                                        modifier = Modifier.clickable(enabled = historyEnabled) {
-                                            showHistory = true
-                                        },
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .clickable(enabled = historyEnabled) {
+                                                showHistory = true
+                                            },
                                     ) {
                                         Text(
-                                            text = "지난 이야기",
+                                            text = "보호자 관리",
                                             fontSize = 13.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             color = if (historyEnabled) SsudamColors.SagePrimary else SsudamColors.TextSecondary,
@@ -716,12 +773,26 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             }
-                            if (hasSheet) {
+                            AnimatedContent(
+                                targetState = hasSheet,
+                                label = "bottomArea",
+                                transitionSpec = {
+                                    if (targetState) {
+                                        (slideInVertically(tween(260)) { it / 3 } + fadeIn(tween(220))) togetherWith
+                                            fadeOut(tween(140))
+                                    } else {
+                                        fadeIn(tween(200)) togetherWith
+                                            (slideOutVertically(tween(200)) { it / 3 } + fadeOut(tween(150)))
+                                    }
+                                },
+                            ) { sheetVisible ->
+                            if (sheetVisible) {
                                 Surface(
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
                                     color = SsudamColors.PaperBg,
-                                    shadowElevation = 12.dp,
+                                    border = BorderStroke(1.dp, Color(0xFFE5DFD3)),
+                                    shadowElevation = 2.dp,
                                 ) {
                                     val isPeek = sheetDetent == TranscriptSheetDetent.PEEK
                                     Column(
@@ -772,7 +843,9 @@ class MainActivity : ComponentActivity() {
                                                 Surface(
                                                     shape = RoundedCornerShape(50),
                                                     color = SsudamColors.WallWarm,
-                                                    modifier = Modifier.clickable { sheetDetent = target },
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(50))
+                                                        .clickable { sheetDetent = target },
                                                 ) {
                                                     Text(
                                                         text = label,
@@ -1208,8 +1281,10 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             }
+                            }
                         }
                     }
+                }
                 }
             }
         }

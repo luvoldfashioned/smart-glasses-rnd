@@ -1,23 +1,36 @@
 package com.example.smartglassescompanion
 
 import android.os.Build
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Surface
@@ -34,6 +47,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -43,7 +62,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.launch
 
-private fun formatSessionTime(iso: String): String {
+internal fun formatSessionTime(iso: String): String {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
         val formatted = runCatching {
             OffsetDateTime.parse(iso)
@@ -56,7 +75,7 @@ private fun formatSessionTime(iso: String): String {
 }
 
 @Composable
-private fun HistoryPillButton(
+internal fun HistoryPillButton(
     label: String,
     containerColor: Color,
     contentColor: Color,
@@ -67,8 +86,10 @@ private fun HistoryPillButton(
     Surface(
         shape = RoundedCornerShape(50),
         color = if (enabled) containerColor else containerColor.copy(alpha = 0.55f),
-        shadowElevation = if (elevated && enabled) 1.dp else 0.dp,
-        modifier = Modifier.clickable(enabled = enabled, onClick = onClick),
+        border = if (elevated) BorderStroke(1.dp, Color(0xFFE6E2D8)) else null,
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .clickable(enabled = enabled, onClick = onClick),
     ) {
         Text(
             text = label,
@@ -80,15 +101,25 @@ private fun HistoryPillButton(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun SessionHistoryScreen(onClose: () -> Unit) {
+internal fun SessionHistoryScreen(
+    onClose: () -> Unit,
+    embedded: Boolean = false,
+    refreshTick: Int = 0,
+    onDetailOpenChange: (Boolean) -> Unit = {},
+) {
     val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
     var sessions by remember { mutableStateOf<List<SessionSummaryItem>?>(null) }
     var selectedDetail by remember { mutableStateOf<SessionDetail?>(null) }
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var confirmDeleteId by remember { mutableStateOf<String?>(null) }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var confirmBatchDelete by remember { mutableStateOf(false) }
     var isDeleting by remember { mutableStateOf(false) }
+    val selectionMode = selectedIds.isNotEmpty()
 
     fun loadSessions() {
         scope.launch {
@@ -104,54 +135,154 @@ internal fun SessionHistoryScreen(onClose: () -> Unit) {
         }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(refreshTick) {
+        selectedIds = emptySet()
         loadSessions()
     }
 
-    Column(
-        modifier = Modifier
+    LaunchedEffect(selectedDetail != null) {
+        onDetailOpenChange(selectedDetail != null)
+    }
+
+    BackHandler(enabled = selectionMode && selectedDetail == null) {
+        selectedIds = emptySet()
+    }
+    BackHandler(enabled = selectedDetail != null) {
+        selectedDetail = null
+    }
+
+    val containerModifier = if (embedded) {
+        Modifier.fillMaxSize()
+    } else {
+        Modifier
             .fillMaxSize()
             .safeDrawingPadding()
-            .padding(horizontal = 20.dp, vertical = 14.dp),
+            .padding(horizontal = 20.dp, vertical = 14.dp)
+    }
+
+    AnimatedContent(
+        targetState = selectedDetail,
+        contentKey = { it?.sessionId },
+        label = "historyDetail",
+        transitionSpec = {
+            if (targetState != null) {
+                (slideInHorizontally(tween(220)) { it / 6 } + fadeIn(tween(200))) togetherWith
+                    fadeOut(tween(150))
+            } else {
+                fadeIn(tween(180)) togetherWith
+                    (slideOutHorizontally(tween(200)) { it / 6 } + fadeOut(tween(150)))
+            }
+        },
+    ) { detail ->
+    Column(
+        modifier = containerModifier,
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        val detail = selectedDetail
         if (detail == null) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            if (!embedded) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    SsudamAvatarBadge(size = 32.dp)
-                    Text(
-                        text = "지난 이야기",
-                        fontSize = 24.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = SsudamColors.SagePrimary,
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SsudamAvatarBadge(size = 32.dp)
+                        Text(
+                            text = "지난 이야기",
+                            fontSize = 24.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = SsudamColors.SagePrimary,
+                        )
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        HistoryPillButton(
+                            label = "새로고침",
+                            containerColor = SsudamColors.CardSurface,
+                            contentColor = SsudamColors.TextPrimary,
+                            elevated = true,
+                            enabled = !isLoading,
+                            onClick = { loadSessions() },
+                        )
+                        HistoryPillButton(
+                            label = "닫기",
+                            containerColor = SsudamColors.SagePrimary,
+                            contentColor = Color.White,
+                            onClick = onClose,
+                        )
+                    }
                 }
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+            }
+
+            AnimatedVisibility(visible = selectionMode) {
+                val allIds = sessions.orEmpty().map { it.sessionId }.toSet()
+                val allSelected = allIds.isNotEmpty() && selectedIds.containsAll(allIds)
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    color = SsudamColors.SageTint,
+                    border = BorderStroke(1.dp, Color(0xFFD2E2DA)),
                 ) {
-                    HistoryPillButton(
-                        label = "새로고침",
-                        containerColor = SsudamColors.CardSurface,
-                        contentColor = SsudamColors.TextPrimary,
-                        elevated = true,
-                        enabled = !isLoading,
-                        onClick = { loadSessions() },
-                    )
-                    HistoryPillButton(
-                        label = "닫기",
-                        containerColor = SsudamColors.SagePrimary,
-                        contentColor = Color.White,
-                        onClick = onClose,
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "${selectedIds.size}개 선택됨",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = SsudamColors.SagePrimary,
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = if (allSelected) "전체 해제" else "전체 선택",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = SsudamColors.SagePrimary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable(enabled = !isDeleting) {
+                                        selectedIds = if (allSelected) emptySet() else allIds
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                            Text(
+                                text = "취소",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = SsudamColors.TextSecondary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable(enabled = !isDeleting) {
+                                        selectedIds = emptySet()
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                            Text(
+                                text = "삭제",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = SsudamColors.Terracotta,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable(enabled = !isDeleting) {
+                                        confirmBatchDelete = true
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
                 }
             }
 
@@ -175,9 +306,9 @@ internal fun SessionHistoryScreen(onClose: () -> Unit) {
                 isLoading && sessions == null -> {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(24.dp),
+                        shape = RoundedCornerShape(20.dp),
                         color = SsudamColors.CardSurface,
-                        shadowElevation = 1.dp,
+                        border = BorderStroke(1.dp, Color(0xFFE6E2D8)),
                     ) {
                         Column(
                             modifier = Modifier
@@ -200,9 +331,9 @@ internal fun SessionHistoryScreen(onClose: () -> Unit) {
                 sessions?.isEmpty() == true -> {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(24.dp),
+                        shape = RoundedCornerShape(20.dp),
                         color = SsudamColors.CardSurface,
-                        shadowElevation = 1.dp,
+                        border = BorderStroke(1.dp, Color(0xFFE6E2D8)),
                     ) {
                         Column(
                             modifier = Modifier
@@ -230,40 +361,100 @@ internal fun SessionHistoryScreen(onClose: () -> Unit) {
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         items(sessions.orEmpty(), key = { it.sessionId }) { item ->
+                            val isSelected = item.sessionId in selectedIds
+                            val cardBg by animateColorAsState(
+                                targetValue = if (isSelected) SsudamColors.SageTint else SsudamColors.CardSurface,
+                                animationSpec = tween(160),
+                                label = "historyCardBg",
+                            )
+                            val cardBorder by animateColorAsState(
+                                targetValue = if (isSelected) SsudamColors.SagePrimary else Color(0xFFE6E2D8),
+                                animationSpec = tween(160),
+                                label = "historyCardBorder",
+                            )
                             Surface(
                                 modifier = Modifier
+                                    .animateItem()
                                     .fillMaxWidth()
-                                    .clickable {
-                                        scope.launch {
-                                            isLoading = true
-                                            errorMessage = null
-                                            val loaded = fetchServerSessionDetail(item.sessionId)
-                                            if (loaded == null) {
-                                                errorMessage = "이야기 상세를 불러오지 못했어요"
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .combinedClickable(
+                                        enabled = !isDeleting,
+                                        onLongClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            selectedIds = if (isSelected) {
+                                                selectedIds - item.sessionId
                                             } else {
-                                                selectedDetail = loaded
+                                                selectedIds + item.sessionId
                                             }
-                                            isLoading = false
-                                        }
-                                    },
-                                shape = RoundedCornerShape(22.dp),
-                                color = SsudamColors.CardSurface,
-                                shadowElevation = 1.dp,
+                                        },
+                                        onClick = {
+                                            if (selectionMode) {
+                                                selectedIds = if (isSelected) {
+                                                    selectedIds - item.sessionId
+                                                } else {
+                                                    selectedIds + item.sessionId
+                                                }
+                                            } else {
+                                                scope.launch {
+                                                    isLoading = true
+                                                    errorMessage = null
+                                                    val loaded = fetchServerSessionDetail(item.sessionId)
+                                                    if (loaded == null) {
+                                                        errorMessage = "이야기 상세를 불러오지 못했어요"
+                                                    } else {
+                                                        selectedDetail = loaded
+                                                    }
+                                                    isLoading = false
+                                                }
+                                            }
+                                        },
+                                    ),
+                                shape = RoundedCornerShape(20.dp),
+                                color = cardBg,
+                                border = BorderStroke(1.dp, cardBorder),
                             ) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(IntrinsicSize.Min)
                                         .padding(16.dp),
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.Top,
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .width(4.dp)
-                                            .fillMaxHeight()
-                                            .clip(RoundedCornerShape(50))
-                                            .background(Color(0xFFA9CBBF))
-                                    )
+                                    AnimatedVisibility(visible = selectionMode) {
+                                        Box(
+                                            modifier = Modifier
+                                                .padding(top = 2.dp)
+                                                .size(20.dp)
+                                                .clip(CircleShape)
+                                                .then(
+                                                    if (isSelected) {
+                                                        Modifier.background(SsudamColors.SagePrimary)
+                                                    } else {
+                                                        Modifier.border(1.5.dp, Color(0xFFC5C0B5), CircleShape)
+                                                    }
+                                                ),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            if (isSelected) {
+                                                Canvas(modifier = Modifier.size(11.dp)) {
+                                                    val path = Path().apply {
+                                                        moveTo(size.width * 0.14f, size.height * 0.52f)
+                                                        lineTo(size.width * 0.42f, size.height * 0.80f)
+                                                        lineTo(size.width * 0.88f, size.height * 0.24f)
+                                                    }
+                                                    drawPath(
+                                                        path = path,
+                                                        color = Color.White,
+                                                        style = Stroke(
+                                                            width = 1.9.dp.toPx(),
+                                                            cap = StrokeCap.Round,
+                                                            join = StrokeJoin.Round,
+                                                        ),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                     Column(
                                         modifier = Modifier.weight(1f),
                                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -288,8 +479,8 @@ internal fun SessionHistoryScreen(onClose: () -> Unit) {
                                         }
                                         Text(
                                             text = item.summary.ifBlank { "요약 없음" },
-                                            fontSize = 17.sp,
-                                            lineHeight = 26.sp,
+                                            fontSize = 16.sp,
+                                            lineHeight = 24.sp,
                                             fontWeight = FontWeight.Normal,
                                             color = SsudamColors.TextPrimary,
                                         )
@@ -323,6 +514,73 @@ internal fun SessionHistoryScreen(onClose: () -> Unit) {
                 )
             }
 
+            AnimatedVisibility(visible = selectionMode) {
+                val allIds = sessions.orEmpty().map { it.sessionId }.toSet()
+                val allSelected = allIds.isNotEmpty() && selectedIds.containsAll(allIds)
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    color = SsudamColors.SageTint,
+                    border = BorderStroke(1.dp, Color(0xFFD2E2DA)),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "${selectedIds.size}개 선택됨",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = SsudamColors.SagePrimary,
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = if (allSelected) "전체 해제" else "전체 선택",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = SsudamColors.SagePrimary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable(enabled = !isDeleting) {
+                                        selectedIds = if (allSelected) emptySet() else allIds
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                            Text(
+                                text = "취소",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = SsudamColors.TextSecondary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable(enabled = !isDeleting) {
+                                        selectedIds = emptySet()
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                            Text(
+                                text = "삭제",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = SsudamColors.Terracotta,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable(enabled = !isDeleting) {
+                                        confirmBatchDelete = true
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
             errorMessage?.let { message ->
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -341,8 +599,9 @@ internal fun SessionHistoryScreen(onClose: () -> Unit) {
 
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(20.dp),
                 color = SsudamColors.SageTint,
+                border = BorderStroke(1.dp, Color(0xFFD2E2DA)),
             ) {
                 Column(
                     modifier = Modifier.padding(18.dp),
@@ -385,6 +644,7 @@ internal fun SessionHistoryScreen(onClose: () -> Unit) {
                 }
             }
         }
+    }
     }
 
     val targetDeleteId = confirmDeleteId
@@ -437,6 +697,68 @@ internal fun SessionHistoryScreen(onClose: () -> Unit) {
                 TextButton(
                     enabled = !isDeleting,
                     onClick = { confirmDeleteId = null },
+                ) {
+                    Text(
+                        text = "취소",
+                        color = SsudamColors.TextSecondary,
+                    )
+                }
+            },
+        )
+    }
+
+    if (confirmBatchDelete && selectedIds.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { if (!isDeleting) confirmBatchDelete = false },
+            containerColor = SsudamColors.PaperBg,
+            titleContentColor = SsudamColors.TextPrimary,
+            textContentColor = SsudamColors.TextSecondary,
+            title = {
+                Text(
+                    text = "선택한 이야기 ${selectedIds.size}개를 지울까요?",
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Text(
+                    text = "지우면 목록에서 사라지고 연결된 안부·일정 기억도 함께 정리됩니다.",
+                    fontSize = 15.sp,
+                    lineHeight = 22.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !isDeleting,
+                    onClick = {
+                        val targets = selectedIds.toList()
+                        scope.launch {
+                            isDeleting = true
+                            errorMessage = null
+                            var failed = 0
+                            for (id in targets) {
+                                if (!deleteServerSession(id)) failed += 1
+                            }
+                            if (failed > 0) {
+                                errorMessage = "${failed}개의 이야기를 지우지 못했어요"
+                            }
+                            selectedIds = emptySet()
+                            confirmBatchDelete = false
+                            loadSessions()
+                            isDeleting = false
+                        }
+                    },
+                ) {
+                    Text(
+                        text = if (isDeleting) "삭제 중..." else "지우기",
+                        fontWeight = FontWeight.Bold,
+                        color = SsudamColors.Terracotta,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isDeleting,
+                    onClick = { confirmBatchDelete = false },
                 ) {
                     Text(
                         text = "취소",
