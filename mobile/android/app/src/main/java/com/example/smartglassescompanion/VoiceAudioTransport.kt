@@ -28,6 +28,7 @@ internal enum class VoiceTransportMode {
 internal enum class TurnOutcome {
     CONTINUE,
     END_SILENT,
+    END_BY_BUTTON,
     END_BY_VOICE,
     END_BY_VOICE_SILENT,
 }
@@ -43,6 +44,9 @@ internal fun isExitUtterance(userText: String): Boolean {
     val normalized = userText.filter { it.isLetterOrDigit() }
     return normalized.isNotEmpty() && EXIT_UTTERANCE_KEYWORDS.any { normalized.contains(it) }
 }
+
+private fun isMeaningfulTranscript(text: String): Boolean =
+    text.replace(Regex("<[^>]*>|\\{[^}]*\\}"), "").isNotBlank()
 
 internal interface VoiceAudioTransport {
     val mode: VoiceTransportMode
@@ -175,6 +179,7 @@ internal class BleVoiceTransport(
         onRoute("BLE 수음 · ${formatAudioDevice(outputDevice)}")
         var firstPcmAt = 0L
         var firstSendAt = 0L
+        var receivedPcmBytes = 0
         var sentBytes = 0
         var heardSpeech = false
         var consecutiveSpeechMs = 0
@@ -204,13 +209,14 @@ internal class BleVoiceTransport(
             }
             for (frame in frames) {
                 if (firstPcmAt == 0L) firstPcmAt = SystemClock.elapsedRealtime()
+                receivedPcmBytes += frame.bytes.size
                 val frameMs = (frame.bytes.size * 1_000) / (frame.sampleRate * 2)
                 val loud = pcmHasSustainedLevel(frame.bytes, frame.bytes.size)
                 if (!heardSpeech) {
                     if (preRoll.size == 50) preRoll.removeFirst()
                     preRoll.addLast(frame)
                     consecutiveSpeechMs = if (loud) consecutiveSpeechMs + frameMs else 0
-                    if (consecutiveSpeechMs >= 80) {
+                    if (consecutiveSpeechMs >= 160) {
                         heardSpeech = true
                         for (buffered in preRoll) sendFrame(buffered)
                         preRoll.clear()
@@ -233,6 +239,10 @@ internal class BleVoiceTransport(
             preRoll.clear()
         }
         if (sentBytes == 0 || firstSendAt == 0L) {
+            if (!earlyFinishSent && receivedPcmBytes < 850_000) {
+                Log.i("W610Ble", "BLE turn ended early by button (pcmBytes=$receivedPcmBytes)")
+                return@coroutineScope TurnOutcome.END_BY_BUTTON
+            }
             Log.i("W610Ble", "BLE turn ended with no speech")
             return@coroutineScope TurnOutcome.END_SILENT
         }
@@ -259,12 +269,17 @@ internal class BleVoiceTransport(
             onStatus("답변 재생 중...")
             onRoute("BLE 입력 · ${formatAudioDevice(route)} · 첫소리 ${playbackAt - endSentAt}ms")
         }
-        val transcript = formatTurnEntry(reply.userText, reply.assistantText)
-        if (transcript.isNotEmpty()) onTranscript(transcript)
-        if (reply.userText.isNotEmpty() || reply.assistantText.isNotEmpty()) {
+        val hasMeaningfulReply = isMeaningfulTranscript(reply.assistantText)
+        if (reply.userText.isNotBlank() || hasMeaningfulReply) {
+            val transcript = formatTurnEntry(reply.userText, reply.assistantText)
+            if (transcript.isNotEmpty()) onTranscript(transcript)
             withContext(NonCancellable) {
                 onTurnRecorded(reply.userText, reply.assistantText)
             }
+        }
+        if (reply.userText.isBlank() && !hasMeaningfulReply && !earlyFinishSent && receivedPcmBytes < 850_000) {
+            Log.i("W610Ble", "BLE turn ended early by button with no speech (pcmBytes=$receivedPcmBytes)")
+            return@coroutineScope TurnOutcome.END_BY_BUTTON
         }
         if (reply.endRequested || isExitUtterance(reply.userText)) {
             Log.i("W610Ble", "BLE session ended by voice (tool=${reply.endRequested} audio=${reply.playedAudio})")

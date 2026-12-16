@@ -9,6 +9,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
@@ -55,7 +56,20 @@ internal data class MemoryFactItem(
     val factKey: String,
     val content: String,
     val status: String,
+    val eventAt: String? = null,
+    val place: String? = null,
     val updatedAt: String,
+)
+
+internal data class RoutineItem(
+    val routineId: String,
+    val title: String,
+    val timeOfDay: String,
+    val weekdays: List<Int>,
+    val enabled: Boolean,
+    val lastCompletedDate: String?,
+    val completedToday: Boolean,
+    val createdAt: String,
 )
 
 private suspend fun executeJson(
@@ -209,6 +223,8 @@ private fun JSONObject.toMemoryFactItem(): MemoryFactItem = MemoryFactItem(
     factKey = optString("fact_key"),
     content = optString("content"),
     status = optString("status"),
+    eventAt = if (isNull("event_at")) null else optString("event_at").takeIf { it.isNotBlank() },
+    place = if (isNull("place")) null else optString("place").takeIf { it.isNotBlank() },
     updatedAt = optString("updated_at"),
 )
 
@@ -293,11 +309,15 @@ internal suspend fun updateMemoryFact(
     factId: String,
     content: String,
     status: String,
+    eventAt: String? = null,
+    place: String? = null,
 ): MemoryFactItem? {
     var result: MemoryFactItem? = null
     val payload = JSONObject()
         .put("content", content)
         .put("status", status)
+        .put("event_at", eventAt?.trim().orEmpty())
+        .put("place", place?.trim().orEmpty())
         .toString()
         .toRequestBody(jsonMediaType)
     val request = Request.Builder()
@@ -316,4 +336,100 @@ internal suspend fun deleteMemoryFact(factId: String): Boolean {
         .delete()
         .build()
     return executeJson("Delete memory fact", request)
+}
+
+private fun JSONObject.toRoutineItem(): RoutineItem {
+    val daysArray = optJSONArray("weekdays")
+    val weekdays = buildList {
+        if (daysArray != null) {
+            for (index in 0 until daysArray.length()) {
+                add(daysArray.optInt(index))
+            }
+        }
+    }
+    return RoutineItem(
+        routineId = optString("routine_id"),
+        title = optString("title"),
+        timeOfDay = optString("time_of_day"),
+        weekdays = weekdays,
+        enabled = optBoolean("enabled", true),
+        lastCompletedDate = if (isNull("last_completed_date")) null else optString("last_completed_date").takeIf { it.isNotBlank() },
+        completedToday = optBoolean("completed_today", false),
+        createdAt = optString("created_at"),
+    )
+}
+
+internal suspend fun fetchRoutines(): List<RoutineItem>? {
+    var result: List<RoutineItem>? = null
+    val request = Request.Builder()
+        .url("$SERVER_BASE_URL/v1/routines")
+        .get()
+        .build()
+    executeJson("Fetch routines", request) { json ->
+        val array = json.optJSONArray("routines")
+        val list = mutableListOf<RoutineItem>()
+        if (array != null) {
+            for (index in 0 until array.length()) {
+                val item = array.optJSONObject(index) ?: continue
+                list.add(item.toRoutineItem())
+            }
+        }
+        result = list
+    }
+    return result
+}
+
+internal suspend fun createRoutine(
+    title: String,
+    timeOfDay: String,
+    weekdays: List<Int>,
+): RoutineItem? {
+    var result: RoutineItem? = null
+    val payload = JSONObject()
+        .put("title", title)
+        .put("time_of_day", timeOfDay)
+        .put("weekdays", JSONArray(weekdays))
+        .toString()
+        .toRequestBody(jsonMediaType)
+    val request = Request.Builder()
+        .url("$SERVER_BASE_URL/v1/routines")
+        .post(payload)
+        .build()
+    executeJson("Create routine", request) { json ->
+        result = json.toRoutineItem()
+    }
+    return result
+}
+
+internal suspend fun updateRoutine(
+    routineId: String,
+    title: String? = null,
+    timeOfDay: String? = null,
+    weekdays: List<Int>? = null,
+    enabled: Boolean? = null,
+    completedToday: Boolean? = null,
+): RoutineItem? {
+    var result: RoutineItem? = null
+    val payloadObj = JSONObject()
+    if (title != null) payloadObj.put("title", title)
+    if (timeOfDay != null) payloadObj.put("time_of_day", timeOfDay)
+    if (weekdays != null) payloadObj.put("weekdays", JSONArray(weekdays))
+    if (enabled != null) payloadObj.put("enabled", enabled)
+    if (completedToday != null) payloadObj.put("completed_today", completedToday)
+    val request = Request.Builder()
+        .url("$SERVER_BASE_URL/v1/routines/$routineId")
+        .patch(payloadObj.toString().toRequestBody(jsonMediaType))
+        .build()
+    executeJson("Update routine", request) { json ->
+        result = json.toRoutineItem()
+    }
+    return result
+}
+
+internal suspend fun deleteRoutine(routineId: String): Boolean {
+    val request = Request.Builder()
+        .url("$SERVER_BASE_URL/v1/routines/$routineId")
+        .delete()
+        .build()
+    return executeJson("Delete routine", request)
 }

@@ -226,6 +226,12 @@ internal suspend fun Context.runVoiceSession(
                     endReason = "응답이 없어 대화를 마쳤어요"
                     break
                 }
+                TurnOutcome.END_BY_BUTTON -> {
+                    endedNormally = true
+                    endedByNoSpeech = false
+                    endReason = "안경 버튼으로 대화를 마쳤어요"
+                    break
+                }
                 TurnOutcome.END_BY_VOICE -> {
                     endedNormally = true
                     skipEndAudio = true

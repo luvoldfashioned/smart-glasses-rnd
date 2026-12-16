@@ -2,14 +2,22 @@ package com.example.smartglassescompanion
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
+import java.util.Locale
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -53,9 +61,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
@@ -75,6 +88,8 @@ private val FACT_FILTER_OPTIONS = listOf(
     "preference" to "선호",
 )
 private val FACT_STATUS_OPTIONS = listOf("완료", "예정", "미확인")
+private val ROUTINE_WEEKDAY_LABELS = listOf("월", "화", "수", "목", "금", "토", "일")
+private val ROUTINE_TIME_OPTIONS = listOf("아침", "점심", "저녁", "언제나")
 private const val CAREGIVER_PREFS_NAME = "ssudam_caregiver"
 private const val KEY_CUSTOM_AUTHORS = "custom_authors"
 
@@ -757,28 +772,138 @@ private fun factCategoryLabel(category: String): String = when (category) {
     else -> category
 }
 
+private val EVENT_AT_INPUT_REGEX = Regex("^\\d{4}-\\d{2}-\\d{2}(?:[ T]\\d{2}:\\d{2})?$")
+
+private data class EventUrgencyBadge(
+    val label: String,
+    val containerColor: Color,
+    val textColor: Color,
+)
+
+private fun resolveEventUrgencyBadge(eventAt: String?, status: String): EventUrgencyBadge? {
+    if (status != "예정" || eventAt.isNullOrBlank()) return null
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
+    val targetDate = runCatching { LocalDate.parse(eventAt.take(10)) }.getOrNull() ?: return null
+    val days = ChronoUnit.DAYS.between(LocalDate.now(), targetDate)
+    return when {
+        days < 0L -> EventUrgencyBadge("일정 지남", Color(0xFFFBECE8), SsudamColors.Terracotta)
+        days == 0L -> EventUrgencyBadge("오늘", Color(0xFFFBECE8), SsudamColors.Terracotta)
+        days == 1L -> EventUrgencyBadge("내일", Color(0xFFFFF4DF), Color(0xFF9A6A10))
+        days <= 7L -> EventUrgencyBadge("D-$days", SsudamColors.SageTint, SsudamColors.SagePrimary)
+        else -> EventUrgencyBadge("D-$days", SsudamColors.WallWarm, SsudamColors.TextSecondary)
+    }
+}
+
+private fun formatFactEventAt(eventAt: String): String {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val normalized = eventAt.trim().replace(" ", "T")
+        val formatted = if (normalized.length > 10) {
+            runCatching {
+                LocalDateTime.parse(normalized)
+                    .format(DateTimeFormatter.ofPattern("M월 d일 (E) a h:mm", Locale.KOREAN))
+            }.getOrNull()
+        } else {
+            runCatching {
+                LocalDate.parse(normalized)
+                    .format(DateTimeFormatter.ofPattern("M월 d일 (E)", Locale.KOREAN))
+            }.getOrNull()
+        }
+        if (formatted != null) return formatted
+    }
+    return eventAt.replace("T", " ")
+}
+
+private fun formatRoutineWeekdays(weekdays: List<Int>): String {
+    val sorted = weekdays.distinct().sorted()
+    return when {
+        sorted == listOf(0, 1, 2, 3, 4, 5, 6) -> "매일"
+        sorted == listOf(0, 1, 2, 3, 4) -> "평일"
+        sorted == listOf(5, 6) -> "주말"
+        else -> sorted.mapNotNull { ROUTINE_WEEKDAY_LABELS.getOrNull(it) }.joinToString("·")
+    }
+}
+
+private fun isRoutineScheduledToday(weekdays: List<Int>): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return true
+    val todayIndex = LocalDate.now().dayOfWeek.value - 1
+    return todayIndex in weekdays
+}
+
+@Composable
+private fun RoutineCheckCircle(
+    checked: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(26.dp)
+            .clip(CircleShape)
+            .background(if (checked) SsudamColors.SagePrimary else Color.Transparent)
+            .border(
+                width = if (checked) 0.dp else 1.8.dp,
+                color = if (checked) Color.Transparent else Color(0xFFCBC5B8),
+                shape = CircleShape,
+            )
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (checked) {
+            Canvas(modifier = Modifier.size(13.dp)) {
+                val path = Path().apply {
+                    moveTo(size.width * 0.16f, size.height * 0.52f)
+                    lineTo(size.width * 0.42f, size.height * 0.78f)
+                    lineTo(size.width * 0.86f, size.height * 0.24f)
+                }
+                drawPath(
+                    path = path,
+                    color = Color.White,
+                    style = Stroke(
+                        width = 2.4.dp.toPx(),
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round,
+                    ),
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun MemoryFactsTab(refreshTick: Int) {
     val scope = rememberCoroutineScope()
     var facts by remember { mutableStateOf<List<MemoryFactItem>?>(null) }
+    var routines by remember { mutableStateOf<List<RoutineItem>?>(null) }
     var selectedCategory by remember { mutableStateOf<String?>(null) }
     var isLoading by remember { mutableStateOf(false) }
     var busyFactId by remember { mutableStateOf<String?>(null) }
+    var busyRoutineId by remember { mutableStateOf<String?>(null) }
     var editingFact by remember { mutableStateOf<MemoryFactItem?>(null) }
     var editContent by remember { mutableStateOf("") }
     var editStatus by remember { mutableStateOf("미확인") }
+    var editEventAt by remember { mutableStateOf("") }
+    var editPlace by remember { mutableStateOf("") }
     var confirmDeleteFact by remember { mutableStateOf<MemoryFactItem?>(null) }
+    var showRoutineDialog by remember { mutableStateOf(false) }
+    var editingRoutine by remember { mutableStateOf<RoutineItem?>(null) }
+    var routineTitleInput by remember { mutableStateOf("") }
+    var routineTimeInput by remember { mutableStateOf("아침") }
+    var routineWeekdaysInput by remember { mutableStateOf(setOf(0, 1, 2, 3, 4, 5, 6)) }
+    var routineEnabledInput by remember { mutableStateOf(true) }
+    var confirmDeleteRoutine by remember { mutableStateOf<RoutineItem?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     fun loadFacts() {
         scope.launch {
             isLoading = true
             errorMessage = null
-            val loaded = fetchMemoryFacts()
-            if (loaded == null) {
+            val loadedFacts = fetchMemoryFacts()
+            val loadedRoutines = fetchRoutines()
+            if (loadedFacts == null && loadedRoutines == null) {
                 errorMessage = "안부·일정 기록을 불러오지 못했어요"
             } else {
-                facts = loaded
+                if (loadedFacts != null) facts = loadedFacts
+                if (loadedRoutines != null) routines = loadedRoutines
             }
             isLoading = false
         }
@@ -791,128 +916,311 @@ private fun MemoryFactsTab(refreshTick: Int) {
     val filteredFacts = facts.orEmpty().filter { fact ->
         selectedCategory == null || fact.category == selectedCategory
     }
+    val routineList = routines.orEmpty()
+    val todayRoutines = routineList.filter { it.enabled && isRoutineScheduledToday(it.weekdays) }
+    val todayDoneCount = todayRoutines.count { it.completedToday }
 
-    Column(
+    LazyColumn(
         modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            FACT_FILTER_OPTIONS.forEach { (categoryKey, label) ->
-                val active = categoryKey == selectedCategory
-                val chipBg by animateColorAsState(
-                    targetValue = if (active) SsudamColors.SagePrimary else SsudamColors.WallWarm,
-                    animationSpec = tween(160),
-                    label = "factFilterBg",
-                )
-                val chipText by animateColorAsState(
-                    targetValue = if (active) Color.White else SsudamColors.TextSecondary,
-                    animationSpec = tween(160),
-                    label = "factFilterText",
-                )
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = chipBg,
-                    border = if (active) null else BorderStroke(1.dp, Color(0xFFE6E2D8)),
+        item(key = "routines_section") {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(22.dp),
+                color = SsudamColors.CardSurface,
+                border = BorderStroke(1.dp, Color(0xFFE6E2D8)),
+            ) {
+                Column(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .clickable { selectedCategory = categoryKey },
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text(
-                        text = label,
-                        fontSize = 13.sp,
-                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                        color = chipText,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "챙김 루틴",
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = SsudamColors.TextPrimary,
+                            )
+                            if (todayRoutines.isNotEmpty()) {
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = SsudamColors.SageTint,
+                                ) {
+                                    Text(
+                                        text = "오늘 $todayDoneCount/${todayRoutines.size}",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = SsudamColors.SagePrimary,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    )
+                                }
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = SsudamColors.SageTint,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .clickable {
+                                    editingRoutine = null
+                                    routineTitleInput = ""
+                                    routineTimeInput = "아침"
+                                    routineWeekdaysInput = setOf(0, 1, 2, 3, 4, 5, 6)
+                                    routineEnabledInput = true
+                                    showRoutineDialog = true
+                                },
+                        ) {
+                            Text(
+                                text = "+ 추가",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = SsudamColors.SagePrimary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+
+                    if (routineList.isEmpty()) {
+                        Text(
+                            text = "아침 약이나 요일별 일과를 등록하면 말벗이 대화할 때 챙겨 드려요",
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp,
+                            color = SsudamColors.TextSecondary,
+                        )
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            routineList.forEach { routine ->
+                                val scheduledToday = isRoutineScheduledToday(routine.weekdays)
+                                val metaText = buildList {
+                                    add(formatRoutineWeekdays(routine.weekdays))
+                                    add(routine.timeOfDay)
+                                    when {
+                                        !routine.enabled -> add("일시 중지")
+                                        routine.completedToday -> add("오늘 완료")
+                                        !scheduledToday -> add("오늘 휴무")
+                                    }
+                                }.joinToString(" · ")
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(SsudamColors.WallWarm.copy(alpha = 0.65f))
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    RoutineCheckCircle(
+                                        checked = routine.completedToday,
+                                        enabled = busyRoutineId == null,
+                                        onClick = {
+                                            scope.launch {
+                                                busyRoutineId = routine.routineId
+                                                errorMessage = null
+                                                val updated = updateRoutine(
+                                                    routineId = routine.routineId,
+                                                    completedToday = !routine.completedToday,
+                                                )
+                                                if (updated == null) {
+                                                    errorMessage = "루틴 상태를 바꾸지 못했어요"
+                                                } else {
+                                                    loadFacts()
+                                                }
+                                                busyRoutineId = null
+                                            }
+                                        },
+                                    )
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable(enabled = busyRoutineId == null) {
+                                                editingRoutine = routine
+                                                routineTitleInput = routine.title
+                                                routineTimeInput = routine.timeOfDay
+                                                routineWeekdaysInput = routine.weekdays.toSet()
+                                                routineEnabledInput = routine.enabled
+                                                showRoutineDialog = true
+                                            },
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = routine.title,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            textDecoration = if (routine.completedToday) TextDecoration.LineThrough else TextDecoration.None,
+                                            color = if (!routine.enabled || routine.completedToday) {
+                                                SsudamColors.TextSecondary
+                                            } else {
+                                                SsudamColors.TextPrimary
+                                            },
+                                        )
+                                        Text(
+                                            text = metaText,
+                                            fontSize = 12.sp,
+                                            color = if (routine.completedToday) SsudamColors.SagePrimary else SsudamColors.TextSecondary,
+                                        )
+                                    }
+                                    Text(
+                                        text = "삭제",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (busyRoutineId == null) SsudamColors.TextSecondary else SsudamColors.TextSecondary.copy(alpha = 0.5f),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable(enabled = busyRoutineId == null) {
+                                                confirmDeleteRoutine = routine
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item(key = "facts_header") {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "대화에서 기억한 안부·일정",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = SsudamColors.TextSecondary,
+                    modifier = Modifier.padding(top = 4.dp, start = 4.dp),
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FACT_FILTER_OPTIONS.forEach { (categoryKey, label) ->
+                        val active = categoryKey == selectedCategory
+                        val chipBg by animateColorAsState(
+                            targetValue = if (active) SsudamColors.SagePrimary else SsudamColors.WallWarm,
+                            animationSpec = tween(160),
+                            label = "factFilterBg",
+                        )
+                        val chipText by animateColorAsState(
+                            targetValue = if (active) Color.White else SsudamColors.TextSecondary,
+                            animationSpec = tween(160),
+                            label = "factFilterText",
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = chipBg,
+                            border = if (active) null else BorderStroke(1.dp, Color(0xFFE6E2D8)),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .clickable { selectedCategory = categoryKey },
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 13.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                color = chipText,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                            )
+                        }
+                    }
                 }
             }
         }
 
         errorMessage?.let { message ->
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                color = Color(0xFFFBECE8),
-            ) {
-                Text(
-                    text = message,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = SsudamColors.Terracotta,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                )
+            item(key = "facts_error") {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    color = Color(0xFFFBECE8),
+                ) {
+                    Text(
+                        text = message,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = SsudamColors.Terracotta,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    )
+                }
             }
         }
 
         when {
             isLoading && facts == null -> {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    color = SsudamColors.CardSurface,
-                    border = BorderStroke(1.dp, Color(0xFFE6E2D8)),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 24.dp, vertical = 32.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                item(key = "facts_loading") {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(20.dp),
+                        color = SsudamColors.CardSurface,
+                        border = BorderStroke(1.dp, Color(0xFFE6E2D8)),
                     ) {
-                        SsudamAvatarBadge(size = 48.dp)
-                        Text(
-                            text = "안부·일정 기록을 불러오고 있어요...",
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = SsudamColors.TextSecondary,
-                            textAlign = TextAlign.Center,
-                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 24.dp, vertical = 32.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            SsudamAvatarBadge(size = 48.dp)
+                            Text(
+                                text = "안부·일정 기록을 불러오고 있어요...",
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = SsudamColors.TextSecondary,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
                     }
                 }
             }
             filteredFacts.isEmpty() -> {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    color = SsudamColors.CardSurface,
-                    border = BorderStroke(1.dp, Color(0xFFE6E2D8)),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 24.dp, vertical = 32.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                item(key = "facts_empty") {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(20.dp),
+                        color = SsudamColors.CardSurface,
+                        border = BorderStroke(1.dp, Color(0xFFE6E2D8)),
                     ) {
-                        SsudamAvatarBadge(size = 48.dp)
-                        Text(
-                            text = if (selectedCategory == null) {
-                                "아직 정리된 안부·일정 기억이 없어요\n대화를 나누면 식사·복약·약속이 여기에 정리됩니다"
-                            } else {
-                                "선택한 항목에 해당하는 기록이 아직 없어요"
-                            },
-                            fontSize = 16.sp,
-                            lineHeight = 24.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = SsudamColors.TextSecondary,
-                            textAlign = TextAlign.Center,
-                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 24.dp, vertical = 32.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            SsudamAvatarBadge(size = 48.dp)
+                            Text(
+                                text = if (selectedCategory == null) {
+                                    "아직 정리된 안부·일정 기억이 없어요\n대화를 나누면 식사·복약·약속이 여기에 정리됩니다"
+                                } else {
+                                    "선택한 항목에 해당하는 기록이 아직 없어요"
+                                },
+                                fontSize = 16.sp,
+                                lineHeight = 24.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = SsudamColors.TextSecondary,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
                     }
                 }
             }
             else -> {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    items(filteredFacts, key = { it.factId }) { item ->
+                items(filteredFacts, key = { it.factId }) { item ->
                         val statusDotColor = when (item.status) {
                             "완료" -> SsudamColors.StatusConnected
                             "예정" -> SsudamColors.StatusPending
@@ -964,21 +1272,60 @@ private fun MemoryFactsTab(refreshTick: Int) {
                                             color = SsudamColors.TextSecondary,
                                         )
                                     }
+                                    val urgencyBadge = resolveEventUrgencyBadge(item.eventAt, item.status)
                                     Row(
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(6.dp)
-                                                .clip(CircleShape)
-                                                .background(statusDotColor),
-                                        )
+                                        if (urgencyBadge != null) {
+                                            Surface(
+                                                shape = RoundedCornerShape(50),
+                                                color = urgencyBadge.containerColor,
+                                            ) {
+                                                Text(
+                                                    text = urgencyBadge.label,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = urgencyBadge.textColor,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                )
+                                            }
+                                        }
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(6.dp)
+                                                    .clip(CircleShape)
+                                                    .background(statusDotColor),
+                                            )
+                                            Text(
+                                                text = item.status,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = statusTextColor,
+                                            )
+                                        }
+                                    }
+                                }
+                                val metaParts = buildList {
+                                    item.eventAt?.takeIf { it.isNotBlank() }?.let { add(formatFactEventAt(it)) }
+                                    item.place?.takeIf { it.isNotBlank() }?.let { add(it) }
+                                }
+                                if (metaParts.isNotEmpty()) {
+                                    Surface(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = SsudamColors.WallWarm,
+                                    ) {
                                         Text(
-                                            text = item.status,
-                                            fontSize = 12.sp,
+                                            text = metaParts.joinToString("  ·  "),
+                                            fontSize = 13.sp,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = statusTextColor,
+                                            color = SsudamColors.TextPrimary,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                         )
                                     }
                                 }
@@ -1005,6 +1352,8 @@ private fun MemoryFactsTab(refreshTick: Int) {
                                                 editingFact = item
                                                 editContent = item.content
                                                 editStatus = item.status
+                                                editEventAt = item.eventAt.orEmpty().replace("T", " ")
+                                                editPlace = item.place.orEmpty()
                                             }
                                             .padding(horizontal = 10.dp, vertical = 6.dp),
                                     )
@@ -1027,10 +1376,11 @@ private fun MemoryFactsTab(refreshTick: Int) {
                 }
             }
         }
-    }
 
     val targetEdit = editingFact
     if (targetEdit != null) {
+        val trimmedEventAt = editEventAt.trim()
+        val isEventAtValid = trimmedEventAt.isEmpty() || EVENT_AT_INPUT_REGEX.matches(trimmedEventAt)
         AlertDialog(
             onDismissRequest = { if (busyFactId == null) editingFact = null },
             containerColor = SsudamColors.PaperBg,
@@ -1090,18 +1440,74 @@ private fun MemoryFactsTab(refreshTick: Int) {
                             unfocusedTextColor = SsudamColors.TextPrimary,
                         ),
                     )
+                    OutlinedTextField(
+                        value = editEventAt,
+                        onValueChange = { editEventAt = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("일시 (선택)", fontSize = 12.sp) },
+                        placeholder = {
+                            Text(
+                                text = "예: 2026-12-17 15:00",
+                                fontSize = 14.sp,
+                                color = SsudamColors.TextSecondary.copy(alpha = 0.45f),
+                            )
+                        },
+                        isError = !isEventAtValid,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = SsudamColors.SagePrimary,
+                            unfocusedBorderColor = SsudamColors.CardBorder,
+                            focusedTextColor = SsudamColors.TextPrimary,
+                            unfocusedTextColor = SsudamColors.TextPrimary,
+                        ),
+                    )
+                    if (!isEventAtValid) {
+                        Text(
+                            text = "YYYY-MM-DD 또는 YYYY-MM-DD HH:MM 형식으로 입력해 주세요",
+                            fontSize = 12.sp,
+                            color = SsudamColors.Terracotta,
+                        )
+                    }
+                    OutlinedTextField(
+                        value = editPlace,
+                        onValueChange = { editPlace = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("장소 (선택)", fontSize = 12.sp) },
+                        placeholder = {
+                            Text(
+                                text = "예: 한양병원, 주민센터",
+                                fontSize = 14.sp,
+                                color = SsudamColors.TextSecondary.copy(alpha = 0.45f),
+                            )
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = SsudamColors.SagePrimary,
+                            unfocusedBorderColor = SsudamColors.CardBorder,
+                            focusedTextColor = SsudamColors.TextPrimary,
+                            unfocusedTextColor = SsudamColors.TextPrimary,
+                        ),
+                    )
                 }
             },
             confirmButton = {
                 TextButton(
-                    enabled = busyFactId == null && editContent.trim().isNotEmpty(),
+                    enabled = busyFactId == null && editContent.trim().isNotEmpty() && isEventAtValid,
                     onClick = {
                         val trimmed = editContent.trim()
-                        if (trimmed.isEmpty()) return@TextButton
+                        if (trimmed.isEmpty() || !isEventAtValid) return@TextButton
                         scope.launch {
                             busyFactId = targetEdit.factId
                             errorMessage = null
-                            val updated = updateMemoryFact(targetEdit.factId, trimmed, editStatus)
+                            val updated = updateMemoryFact(
+                                factId = targetEdit.factId,
+                                content = trimmed,
+                                status = editStatus,
+                                eventAt = trimmedEventAt,
+                                place = editPlace.trim(),
+                            )
                             if (updated == null) {
                                 errorMessage = "기록을 수정하지 못했어요"
                             } else {
@@ -1182,6 +1588,282 @@ private fun MemoryFactsTab(refreshTick: Int) {
                 TextButton(
                     enabled = busyFactId == null,
                     onClick = { confirmDeleteFact = null },
+                ) {
+                    Text(
+                        text = "취소",
+                        color = SsudamColors.TextSecondary,
+                    )
+                }
+            },
+        )
+    }
+
+    if (showRoutineDialog) {
+        val currentEditing = editingRoutine
+        val trimmedTitle = routineTitleInput.trim()
+        val canSaveRoutine = busyRoutineId == null && trimmedTitle.isNotEmpty() && routineWeekdaysInput.isNotEmpty()
+        AlertDialog(
+            onDismissRequest = { if (busyRoutineId == null) showRoutineDialog = false },
+            containerColor = SsudamColors.PaperBg,
+            titleContentColor = SsudamColors.TextPrimary,
+            textContentColor = SsudamColors.TextSecondary,
+            title = {
+                Text(
+                    text = if (currentEditing == null) "챙김 루틴 추가" else "챙김 루틴 수정",
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = routineTitleInput,
+                        onValueChange = { routineTitleInput = it.replace("\n", "") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("루틴 이름", fontSize = 12.sp) },
+                        placeholder = {
+                            Text(
+                                text = "예: 아침 혈압약 복용, 복지관 노래교실",
+                                fontSize = 14.sp,
+                                color = SsudamColors.TextSecondary.copy(alpha = 0.45f),
+                            )
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = SsudamColors.SagePrimary,
+                            unfocusedBorderColor = SsudamColors.CardBorder,
+                            focusedTextColor = SsudamColors.TextPrimary,
+                            unfocusedTextColor = SsudamColors.TextPrimary,
+                        ),
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "챙길 시간대",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = SsudamColors.TextSecondary,
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            ROUTINE_TIME_OPTIONS.forEach { slot ->
+                                val active = slot == routineTimeInput
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = if (active) SsudamColors.SagePrimary else SsudamColors.WallWarm,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .clickable(enabled = busyRoutineId == null) { routineTimeInput = slot },
+                                ) {
+                                    Text(
+                                        text = slot,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (active) Color.White else SsudamColors.TextSecondary,
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "반복 요일",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = SsudamColors.TextSecondary,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "매일",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SsudamColors.SagePrimary,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { routineWeekdaysInput = setOf(0, 1, 2, 3, 4, 5, 6) }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                                Text(
+                                    text = "평일",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SsudamColors.SagePrimary,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { routineWeekdaysInput = setOf(0, 1, 2, 3, 4) }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            ROUTINE_WEEKDAY_LABELS.forEachIndexed { dayIndex, label ->
+                                val selected = dayIndex in routineWeekdaysInput
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(if (selected) SsudamColors.SagePrimary else SsudamColors.WallWarm)
+                                        .clickable(enabled = busyRoutineId == null) {
+                                            routineWeekdaysInput = if (selected) {
+                                                routineWeekdaysInput - dayIndex
+                                            } else {
+                                                routineWeekdaysInput + dayIndex
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = label,
+                                        fontSize = 13.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) Color.White else SsudamColors.TextSecondary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (currentEditing != null) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "말벗 챙김",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = SsudamColors.TextSecondary,
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = if (routineEnabledInput) SsudamColors.SageTint else SsudamColors.WallWarm,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable(enabled = busyRoutineId == null) {
+                                        routineEnabledInput = !routineEnabledInput
+                                    },
+                            ) {
+                                Text(
+                                    text = if (routineEnabledInput) "사용 중" else "일시 중지",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (routineEnabledInput) SsudamColors.SagePrimary else SsudamColors.TextSecondary,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = canSaveRoutine,
+                    onClick = {
+                        val weekdays = routineWeekdaysInput.sorted()
+                        scope.launch {
+                            busyRoutineId = currentEditing?.routineId ?: "new"
+                            errorMessage = null
+                            val saved = if (currentEditing == null) {
+                                createRoutine(trimmedTitle, routineTimeInput, weekdays)
+                            } else {
+                                updateRoutine(
+                                    routineId = currentEditing.routineId,
+                                    title = trimmedTitle,
+                                    timeOfDay = routineTimeInput,
+                                    weekdays = weekdays,
+                                    enabled = routineEnabledInput,
+                                )
+                            }
+                            if (saved == null) {
+                                errorMessage = "루틴을 저장하지 못했어요"
+                            } else {
+                                showRoutineDialog = false
+                                loadFacts()
+                            }
+                            busyRoutineId = null
+                        }
+                    },
+                ) {
+                    Text(
+                        text = if (busyRoutineId != null) "저장 중..." else if (currentEditing == null) "추가" else "저장",
+                        fontWeight = FontWeight.Bold,
+                        color = SsudamColors.SagePrimary,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = busyRoutineId == null,
+                    onClick = { showRoutineDialog = false },
+                ) {
+                    Text(
+                        text = "취소",
+                        color = SsudamColors.TextSecondary,
+                    )
+                }
+            },
+        )
+    }
+
+    val targetDeleteRoutine = confirmDeleteRoutine
+    if (targetDeleteRoutine != null) {
+        AlertDialog(
+            onDismissRequest = { if (busyRoutineId == null) confirmDeleteRoutine = null },
+            containerColor = SsudamColors.PaperBg,
+            titleContentColor = SsudamColors.TextPrimary,
+            textContentColor = SsudamColors.TextSecondary,
+            title = {
+                Text(
+                    text = "이 루틴을 지울까요?",
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Text(
+                    text = "\"${targetDeleteRoutine.title}\" 루틴이 삭제됩니다.",
+                    fontSize = 15.sp,
+                    lineHeight = 22.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = busyRoutineId == null,
+                    onClick = {
+                        scope.launch {
+                            busyRoutineId = targetDeleteRoutine.routineId
+                            errorMessage = null
+                            if (deleteRoutine(targetDeleteRoutine.routineId)) {
+                                confirmDeleteRoutine = null
+                                loadFacts()
+                            } else {
+                                confirmDeleteRoutine = null
+                                errorMessage = "루틴을 지우지 못했어요"
+                            }
+                            busyRoutineId = null
+                        }
+                    },
+                ) {
+                    Text(
+                        text = "지우기",
+                        fontWeight = FontWeight.Bold,
+                        color = SsudamColors.Terracotta,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = busyRoutineId == null,
+                    onClick = { confirmDeleteRoutine = null },
                 ) {
                     Text(
                         text = "취소",
