@@ -1282,3 +1282,74 @@ def test_weather_endpoint_returns_condition_and_is_day(monkeypatch):
     assert snow_res["available"] is True
     assert snow_res["condition"] == "SNOW"
     assert snow_res["is_day"] is False
+
+
+def test_complete_session_intersects_completed_routine_ids_with_today_pending(tmp_path, monkeypatch):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
+    client = TestClient(main.app)
+
+    today_weekday = datetime.now().weekday()
+    other_weekday = (today_weekday + 1) % 7
+
+    r_pending = client.post(
+        "/v1/routines",
+        json={"title": "오늘 할 약", "time_of_day": "언제나", "weekdays": [today_weekday]},
+    ).json()
+    r_other_day = client.post(
+        "/v1/routines",
+        json={"title": "내일 할 산책", "time_of_day": "언제나", "weekdays": [other_weekday]},
+    ).json()
+    r_disabled = client.post(
+        "/v1/routines",
+        json={"title": "꺼둔 루틴", "time_of_day": "언제나", "weekdays": [today_weekday], "enabled": False},
+    ).json()
+    r_done = client.post(
+        "/v1/routines",
+        json={"title": "이미 마친 약", "time_of_day": "언제나", "weekdays": [today_weekday]},
+    ).json()
+    client.patch(f"/v1/routines/{r_done['routine_id']}", json={"completed_today": True})
+
+    session_id = client.post("/v1/sessions").json()["session_id"]
+    client.put(
+        f"/v1/sessions/{session_id}/turns/1",
+        json={"user_text": "오늘 할 약 먹었어.", "assistant_text": "잘 챙기셨어요."},
+    )
+
+    returned_ids = [
+        r_pending["routine_id"],
+        r_other_day["routine_id"],
+        r_disabled["routine_id"],
+        r_done["routine_id"],
+        "unknown-id",
+    ]
+    fake_json = (
+        '{"summary":"루틴 확인.",'
+        '"facts":[],'
+        '"completed_routine_ids":[' + ",".join(f'"{rid}"' for rid in returned_ids) + "]}"
+    )
+
+    class FakeModels:
+        def generate_content(self, **kwargs):
+            return SimpleNamespace(text=fake_json)
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.models = FakeModels()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(main.genai, "Client", FakeClient)
+    completed = client.post(f"/v1/sessions/{session_id}/complete")
+    assert completed.status_code == 200
+    assert completed.json()["completed_routine_ids"] == [r_pending["routine_id"]]
+
+    by_id = {r["routine_id"]: r for r in client.get("/v1/routines").json()["routines"]}
+    assert by_id[r_pending["routine_id"]]["completed_today"] is True
+    assert by_id[r_other_day["routine_id"]]["completed_today"] is False
+    assert by_id[r_disabled["routine_id"]]["completed_today"] is False
+    assert by_id[r_done["routine_id"]]["completed_today"] is True

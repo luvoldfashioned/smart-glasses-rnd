@@ -332,9 +332,11 @@ def complete_session(session_id: str, request: CompleteSessionRequest | None = N
         summary = request.summary.strip()
         extracted_facts: list[dict] = []
         completed_routine_ids: list[str] = []
+        pending_routine_ids: set[str] = set()
     else:
         existing_keys = [fact["fact_key"] for fact in storage.list_memory_facts(limit=20)]
         pending_routines = storage.list_today_pending_routines(now.date())
+        pending_routine_ids = {r["routine_id"] for r in pending_routines}
         summary, extracted_facts, completed_routine_ids = _analyze_turns(
             session["turns"],
             existing_keys=existing_keys,
@@ -346,9 +348,18 @@ def complete_session(session_id: str, request: CompleteSessionRequest | None = N
         if extracted_facts
         else []
     )
+    valid_completed_routine_ids = [
+        rid
+        for rid in dict.fromkeys(
+            rid.strip()
+            for rid in completed_routine_ids
+            if isinstance(rid, str) and rid.strip()
+        )
+        if rid in pending_routine_ids
+    ]
     marked_routines = (
-        storage.mark_routines_completed(completed_routine_ids, now.strftime("%Y-%m-%d"))
-        if completed_routine_ids
+        storage.mark_routines_completed(valid_completed_routine_ids, now.strftime("%Y-%m-%d"))
+        if valid_completed_routine_ids
         else []
     )
     if any(t["turn_no"] >= 1 for t in session["turns"]):

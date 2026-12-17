@@ -772,8 +772,12 @@ def mark_routines_completed(
     with closing(_connect(db_path)) as conn, conn:
         for rid in dict.fromkeys(cleaned_ids):
             cursor = conn.execute(
-                "UPDATE routines SET last_completed_date = ? WHERE id = ?",
-                (completed_date, rid),
+                """
+                UPDATE routines
+                SET last_completed_date = ?
+                WHERE id = ? AND enabled = 1 AND (last_completed_date IS NULL OR last_completed_date != ?)
+                """,
+                (completed_date, rid, completed_date),
             )
             if cursor.rowcount > 0:
                 marked.append(rid)
