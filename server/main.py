@@ -28,6 +28,7 @@ logger = logging.getLogger("uvicorn.error")
 
 SUMMARY_MODEL = "gemini-3.5-flash-lite"
 LIVE_VOICE_NAME = "Sulafat"
+LIVE_TOKEN_FAMILY_NOTE_LIMIT = 3
 END_CONVERSATION_TOOL = types.Tool(
     function_declarations=[
         types.FunctionDeclaration(
@@ -180,6 +181,7 @@ class TurnUpsertRequest(BaseModel):
 
 class CompleteSessionRequest(BaseModel):
     summary: str | None = None
+    delivered_note_ids: list[str] | None = None
 
 
 class FamilyNoteCreateRequest(BaseModel):
@@ -350,7 +352,13 @@ def complete_session(session_id: str, request: CompleteSessionRequest | None = N
         else []
     )
     if any(t["turn_no"] >= 1 for t in session["turns"]):
-        storage.mark_family_notes_delivered_before(session["started_at"])
+        if request is not None and request.delivered_note_ids is not None:
+            storage.mark_family_notes_delivered(request.delivered_note_ids)
+        else:
+            storage.mark_family_notes_delivered_before(
+                session["started_at"],
+                limit=LIVE_TOKEN_FAMILY_NOTE_LIMIT,
+            )
     return {**result, "facts": saved_facts, "completed_routine_ids": marked_routines}
 
 
@@ -546,7 +554,10 @@ def create_live_token(
         raise HTTPException(status_code=503, detail="GEMINI_API_KEY is not configured.")
 
     now = datetime.now()
-    pending_notes = storage.list_family_notes(include_delivered=False, limit=3)
+    pending_notes = storage.list_family_notes(
+        include_delivered=False,
+        limit=LIVE_TOKEN_FAMILY_NOTE_LIMIT,
+    )
     memory_facts = [
         fact
         for fact in storage.list_memory_facts(limit=10)
@@ -609,7 +620,10 @@ def create_live_token(
         raise HTTPException(status_code=502, detail="Gemini returned an empty token.")
 
     response.headers["Cache-Control"] = "no-store"
-    return {"token": token.name}
+    return {
+        "token": token.name,
+        "injected_note_ids": [note["note_id"] for note in pending_notes],
+    }
 
 
 @app.post("/chat", response_model=CompanionReply)

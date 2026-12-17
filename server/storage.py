@@ -351,21 +351,64 @@ def delete_family_note(note_id: str, db_path: Path | None = None) -> bool:
     return cursor.rowcount > 0
 
 
+def mark_family_notes_delivered(
+    note_ids: list[str],
+    db_path: Path | None = None,
+) -> int:
+    init_db(db_path)
+    cleaned_ids = list(
+        dict.fromkeys(
+            nid.strip() for nid in note_ids if isinstance(nid, str) and nid.strip()
+        )
+    )
+    if not cleaned_ids:
+        return 0
+    delivered_at = datetime.now(timezone.utc).isoformat()
+    placeholders = ",".join("?" for _ in cleaned_ids)
+    with closing(_connect(db_path)) as conn, conn:
+        cursor = conn.execute(
+            f"""
+            UPDATE family_notes
+            SET delivered_at = ?
+            WHERE delivered_at IS NULL AND id IN ({placeholders})
+            """,
+            (delivered_at, *cleaned_ids),
+        )
+    return cursor.rowcount
+
+
 def mark_family_notes_delivered_before(
     cutoff_iso: str,
+    limit: int | None = None,
     db_path: Path | None = None,
 ) -> int:
     init_db(db_path)
     delivered_at = datetime.now(timezone.utc).isoformat()
     with closing(_connect(db_path)) as conn, conn:
-        cursor = conn.execute(
-            """
-            UPDATE family_notes
-            SET delivered_at = ?
-            WHERE delivered_at IS NULL AND created_at <= ?
-            """,
-            (delivered_at, cutoff_iso),
-        )
+        if limit is not None:
+            cursor = conn.execute(
+                """
+                UPDATE family_notes
+                SET delivered_at = ?
+                WHERE id IN (
+                    SELECT id
+                    FROM family_notes
+                    WHERE delivered_at IS NULL AND created_at <= ?
+                    ORDER BY created_at DESC
+                    LIMIT ?
+                )
+                """,
+                (delivered_at, cutoff_iso, limit),
+            )
+        else:
+            cursor = conn.execute(
+                """
+                UPDATE family_notes
+                SET delivered_at = ?
+                WHERE delivered_at IS NULL AND created_at <= ?
+                """,
+                (delivered_at, cutoff_iso),
+            )
     return cursor.rowcount
 
 

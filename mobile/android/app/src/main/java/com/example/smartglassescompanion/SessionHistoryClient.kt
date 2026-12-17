@@ -129,11 +129,22 @@ internal suspend fun saveServerTurn(
     return executeJson("Save turn $turnNo", request)
 }
 
-internal suspend fun completeServerSession(sessionId: String): String? {
+internal suspend fun completeServerSession(
+    sessionId: String,
+    deliveredNoteIds: List<String>? = null,
+): String? {
     var summary: String? = null
+    val body = if (deliveredNoteIds != null) {
+        JSONObject()
+            .put("delivered_note_ids", JSONArray(deliveredNoteIds))
+            .toString()
+            .toRequestBody(jsonMediaType)
+    } else {
+        ByteArray(0).toRequestBody()
+    }
     val request = Request.Builder()
         .url("$SERVER_BASE_URL/v1/sessions/$sessionId/complete")
-        .post(ByteArray(0).toRequestBody())
+        .post(body)
         .build()
     executeJson("Complete session", request) { json ->
         val text = json.optString("summary")

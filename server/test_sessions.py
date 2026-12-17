@@ -149,7 +149,7 @@ def test_live_token_injects_recent_summaries(tmp_path, monkeypatch):
 
     res = client.post("/v1/live-tokens")
     assert res.status_code == 200
-    assert res.json() == {"token": "auth_tokens/fake-token"}
+    assert res.json() == {"token": "auth_tokens/fake-token", "injected_note_ids": []}
     instruction = captured["config"].live_connect_constraints.config.system_instruction
     assert captured["config"].live_connect_constraints.config.input_audio_transcription.language_codes == ["ko-KR"]
     assert "손주 동우와 식물원 예정." in instruction
@@ -229,6 +229,90 @@ def test_live_token_injects_pending_family_notes(tmp_path, monkeypatch):
     instruction = captured["config"].live_connect_constraints.config.system_instruction
     assert "[가족이 남긴 메모]" in instruction
     assert "(아들) 금요일 저녁에 찾아뵐게요." in instruction
+
+
+def test_only_selected_family_notes_are_marked_delivered(tmp_path):
+    db = tmp_path / "test.db"
+    notes = [storage.create_family_note(str(i), db_path=db) for i in range(4)]
+    selected = storage.list_family_notes(limit=3, db_path=db)
+    ids = [note["note_id"] for note in selected]
+    remaining = {note["note_id"] for note in notes} - set(ids)
+
+    assert storage.mark_family_notes_delivered([], db) == 0
+    assert storage.mark_family_notes_delivered(ids, db) == 3
+    assert storage.mark_family_notes_delivered(ids, db) == 0
+    assert {n["note_id"] for n in storage.list_family_notes(db_path=db)} == remaining
+
+
+def test_complete_session_marks_only_injected_family_note_ids_when_more_than_three_pending(tmp_path, monkeypatch):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
+    client = TestClient(main.app)
+
+    n1 = client.post("/v1/family-notes", json={"author": "딸", "content": "가장 오래된 메모"}).json()
+    time.sleep(0.01)
+    n2 = client.post("/v1/family-notes", json={"author": "딸", "content": "두 번째 메모"}).json()
+    time.sleep(0.01)
+    n3 = client.post("/v1/family-notes", json={"author": "아들", "content": "세 번째 메모"}).json()
+    time.sleep(0.01)
+    n4 = client.post("/v1/family-notes", json={"author": "아들", "content": "네 번째 최신 메모"}).json()
+
+    captured = {}
+
+    class FakeAuthTokens:
+        def create(self, config):
+            captured["config"] = config
+            return SimpleNamespace(name="auth_tokens/fake-token")
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.auth_tokens = FakeAuthTokens()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(main.genai, "Client", FakeClient)
+    monkeypatch.setattr(main, "_get_current_weather_summary", lambda *args, **kwargs: None)
+
+    token_res = client.post("/v1/live-tokens")
+    assert token_res.status_code == 200
+    injected_ids = token_res.json()["injected_note_ids"]
+    assert injected_ids == [n4["note_id"], n3["note_id"], n2["note_id"]]
+
+    instruction = captured["config"].live_connect_constraints.config.system_instruction
+    assert "가장 오래된 메모" not in instruction
+    assert "네 번째 최신 메모" in instruction
+
+    sid = client.post("/v1/sessions").json()["session_id"]
+    client.put(
+        f"/v1/sessions/{sid}/turns/1",
+        json={"user_text": "네, 알겠어요.", "assistant_text": "메모 전해드렸어요."},
+    )
+    completed = client.post(
+        f"/v1/sessions/{sid}/complete",
+        json={"summary": "가족 메모 3건 전달.", "delivered_note_ids": injected_ids},
+    )
+    assert completed.status_code == 200
+
+    pending = client.get("/v1/family-notes").json()["notes"]
+    assert [n["note_id"] for n in pending] == [n1["note_id"]]
+    assert pending[0]["delivered_at"] is None
+
+    sid2 = client.post("/v1/sessions").json()["session_id"]
+    client.put(
+        f"/v1/sessions/{sid2}/turns/1",
+        json={"user_text": "안녕", "assistant_text": "안녕하세요"},
+    )
+    completed2 = client.post(
+        f"/v1/sessions/{sid2}/complete",
+        json={"summary": "빈 전달 목록 테스트.", "delivered_note_ids": []},
+    )
+    assert completed2.status_code == 200
+    still_pending = client.get("/v1/family-notes").json()["notes"]
+    assert [n["note_id"] for n in still_pending] == [n1["note_id"]]
 
 
 def test_complete_session_marks_prior_notes_delivered_and_keeps_new_notes(tmp_path, monkeypatch):
