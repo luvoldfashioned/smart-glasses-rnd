@@ -493,6 +493,7 @@ def test_delete_memory_fact_excludes_linked_session_summary_from_live_token_whil
 
     facts = client.get("/v1/memory-facts").json()["facts"]
     dental_fact = next(f for f in facts if f["fact_key"] == "치과_예약")
+    monkeypatch.setattr(main, "_find_related_session_ids_to_exclude", lambda *args, **kwargs: [])
     assert client.delete(f"/v1/memory-facts/{dental_fact['fact_id']}").status_code == 200
 
     sessions = client.get("/v1/sessions").json()["sessions"]
@@ -524,6 +525,82 @@ def test_delete_memory_fact_excludes_linked_session_summary_from_live_token_whil
     assert "치과 예약" not in instruction
     assert "오늘 점심에 국수를 드심." in instruction
     assert "[이전 대화 기억]의 요약 내용과 다르면" in instruction
+
+
+def test_delete_memory_fact_auto_excludes_echo_session_summaries(tmp_path, monkeypatch):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
+    client = TestClient(main.app)
+
+    s1 = client.post("/v1/sessions").json()["session_id"]
+    storage.upsert_memory_facts(
+        s1,
+        [
+            {
+                "category": "schedule",
+                "fact_key": "나들이_일정",
+                "content": "12월 17일 공원 나들이를 취소하고 실내에 머물기로 함",
+                "status": "예정",
+                "event_at": "2026-12-17",
+                "place": "공원",
+            }
+        ],
+    )
+    client.post(f"/v1/sessions/{s1}/complete", json={"summary": "12월 17일 공원 나들이를 취소하고 실내에 머물기로 함."})
+    time.sleep(0.01)
+
+    s2 = client.post("/v1/sessions").json()["session_id"]
+    client.post(
+        f"/v1/sessions/{s2}/complete",
+        json={"summary": "어르신이 내일 일정을 물었고, 말벗이 실내에서 휴식하기로 했다고 안내함."},
+    )
+    time.sleep(0.01)
+
+    s3 = client.post("/v1/sessions").json()["session_id"]
+    client.post(f"/v1/sessions/{s3}/complete", json={"summary": "12월 17일 은행 방문 예정."})
+
+    captured = {}
+
+    class FakeModels:
+        def generate_content(self, **kwargs):
+            captured["exclude_contents"] = kwargs["contents"]
+            return SimpleNamespace(text='{"excluded_session_ids":["' + s2 + '","unknown-id"]}')
+
+    class FakeAuthTokens:
+        def create(self, config):
+            captured["config"] = config
+            return SimpleNamespace(name="auth_tokens/fake-token")
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.models = FakeModels()
+            self.auth_tokens = FakeAuthTokens()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(main.genai, "Client", FakeClient)
+    monkeypatch.setattr(main, "_get_current_weather_summary", lambda *args, **kwargs: None)
+
+    fact_id = client.get("/v1/memory-facts").json()["facts"][0]["fact_id"]
+    deleted = client.delete(f"/v1/memory-facts/{fact_id}")
+    assert deleted.status_code == 200
+    assert deleted.json() == {"deleted": True}
+    assert s2 in captured["exclude_contents"]
+    assert s1 not in captured["exclude_contents"]
+
+    sessions = client.get("/v1/sessions").json()["sessions"]
+    assert {s["session_id"] for s in sessions} == {s1, s2, s3}
+
+    res = client.post("/v1/live-tokens")
+    assert res.status_code == 200
+    instruction = captured["config"].live_connect_constraints.config.system_instruction
+    assert "실내에 머물기로 함" not in instruction
+    assert "실내에서 휴식하기로" not in instruction
+    assert "12월 17일 은행 방문 예정." in instruction
 
 
 def test_update_memory_fact_and_resend_family_note(tmp_path, monkeypatch):
@@ -1353,3 +1430,70 @@ def test_complete_session_intersects_completed_routine_ids_with_today_pending(tm
     assert by_id[r_other_day["routine_id"]]["completed_today"] is False
     assert by_id[r_disabled["routine_id"]]["completed_today"] is False
     assert by_id[r_done["routine_id"]]["completed_today"] is True
+
+
+def test_complete_session_marks_only_actually_spoken_injected_family_notes(tmp_path, monkeypatch):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
+    client = TestClient(main.app)
+
+    n0 = client.post("/v1/family-notes", json={"author": "보호자", "content": "택배 문 앞에 뒀어요"}).json()
+    time.sleep(0.01)
+    n1 = client.post("/v1/family-notes", json={"author": "아들", "content": "저녁에 전화할게요"}).json()
+    time.sleep(0.01)
+    n2 = client.post("/v1/family-notes", json={"author": "아들", "content": "따뜻하게 입으세요"}).json()
+    time.sleep(0.01)
+    n3 = client.post("/v1/family-notes", json={"author": "아들", "content": "물 자주 드세요"}).json()
+
+    sid = client.post("/v1/sessions").json()["session_id"]
+    client.put(
+        f"/v1/sessions/{sid}/turns/1",
+        json={
+            "user_text": "응 고마워.",
+            "assistant_text": "아드님이 물 자주 드시고 따뜻하게 입으시라고 메모 남기셨어요.",
+        },
+    )
+
+    captured = {}
+    returned_note_ids = [n3["note_id"], n2["note_id"], n0["note_id"], "unknown-id"]
+    fake_json = (
+        '{"summary":"12월 17일 가족 메모 2건을 전달함.",'
+        '"facts":[],'
+        '"completed_routine_ids":[],'
+        '"delivered_note_ids":[' + ",".join(f'"{nid}"' for nid in returned_note_ids) + "]}"
+    )
+
+    class FakeModels:
+        def generate_content(self, **kwargs):
+            captured["contents"] = kwargs["contents"]
+            return SimpleNamespace(text=fake_json)
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.models = FakeModels()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(main.genai, "Client", FakeClient)
+    completed = client.post(
+        f"/v1/sessions/{sid}/complete",
+        json={"delivered_note_ids": [n3["note_id"], n2["note_id"], n1["note_id"]]},
+    )
+    assert completed.status_code == 200
+    assert "절대 날짜" in prompts.SESSION_ANALYSIS_SYSTEM_PROMPT
+    assert n3["note_id"] in captured["contents"]
+    assert n2["note_id"] in captured["contents"]
+    assert n1["note_id"] in captured["contents"]
+    assert n0["note_id"] not in captured["contents"]
+
+    pending = client.get("/v1/family-notes").json()["notes"]
+    assert {n["note_id"] for n in pending} == {n1["note_id"], n0["note_id"]}
+
+
+def test_live_prompt_includes_soft_slot_filling_guidance():
+    assert "한 번에 한 가지만 부드럽게" in prompts.LIVE_COMPANION_SYSTEM_PROMPT
+    assert "더 캐묻지 말고" in prompts.LIVE_COMPANION_SYSTEM_PROMPT

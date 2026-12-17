@@ -311,6 +311,44 @@ def get_recent_summaries(limit: int = 3, db_path: Path | None = None) -> list[st
     return [row["summary"] for row in rows]
 
 
+def list_active_memory_sessions(limit: int = 10, db_path: Path | None = None) -> list[dict]:
+    init_db(db_path)
+    with closing(_connect(db_path)) as conn:
+        rows = conn.execute(
+            """
+            SELECT id AS session_id, summary
+            FROM sessions
+            WHERE summary != '' AND memory_excluded = 0
+            ORDER BY started_at DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def exclude_sessions_from_memory(session_ids: list[str], db_path: Path | None = None) -> int:
+    init_db(db_path)
+    cleaned_ids = list(
+        dict.fromkeys(
+            sid.strip() for sid in session_ids if isinstance(sid, str) and sid.strip()
+        )
+    )
+    if not cleaned_ids:
+        return 0
+    placeholders = ",".join("?" for _ in cleaned_ids)
+    with closing(_connect(db_path)) as conn, conn:
+        cursor = conn.execute(
+            f"""
+            UPDATE sessions
+            SET memory_excluded = 1
+            WHERE memory_excluded = 0 AND id IN ({placeholders})
+            """,
+            tuple(cleaned_ids),
+        )
+    return cursor.rowcount
+
+
 def create_family_note(
     content: str,
     author: str = "가족",
@@ -349,6 +387,32 @@ def list_family_notes(
             LIMIT ?
             """,
             (limit,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def list_pending_family_notes_by_ids(
+    note_ids: list[str],
+    db_path: Path | None = None,
+) -> list[dict]:
+    init_db(db_path)
+    cleaned_ids = list(
+        dict.fromkeys(
+            nid.strip() for nid in note_ids if isinstance(nid, str) and nid.strip()
+        )
+    )
+    if not cleaned_ids:
+        return []
+    placeholders = ",".join("?" for _ in cleaned_ids)
+    with closing(_connect(db_path)) as conn:
+        rows = conn.execute(
+            f"""
+            SELECT id AS note_id, author, content, created_at, delivered_at
+            FROM family_notes
+            WHERE delivered_at IS NULL AND id IN ({placeholders})
+            ORDER BY created_at DESC
+            """,
+            tuple(cleaned_ids),
         ).fetchall()
     return [dict(row) for row in rows]
 
@@ -526,6 +590,20 @@ def list_memory_facts(
             params,
         ).fetchall()
     return [dict(row) for row in rows]
+
+
+def get_memory_fact(fact_id: str, db_path: Path | None = None) -> dict | None:
+    init_db(db_path)
+    with closing(_connect(db_path)) as conn:
+        row = conn.execute(
+            """
+            SELECT id AS fact_id, session_id, category, fact_key, content, status, event_at, place, updated_at
+            FROM memory_facts
+            WHERE id = ?
+            """,
+            (fact_id,),
+        ).fetchone()
+    return dict(row) if row is not None else None
 
 
 def delete_memory_fact(fact_id: str, db_path: Path | None = None) -> bool:

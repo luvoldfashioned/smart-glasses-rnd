@@ -16,6 +16,8 @@ import storage
 from prompts import (
     CompanionReply,
     LIVE_COMPANION_SYSTEM_PROMPT,
+    MEMORY_EXCLUSION_SYSTEM_PROMPT,
+    MemoryExclusionResult,
     SENIOR_COMPANION_SYSTEM_PROMPT,
     SESSION_ANALYSIS_SYSTEM_PROMPT,
     SessionAnalysis,
@@ -225,12 +227,13 @@ def _analyze_turns(
     turns: list[dict],
     existing_keys: list[str] | None = None,
     pending_routines: list[dict] | None = None,
-) -> tuple[str, list[dict], list[str]]:
+    injected_notes: list[dict] | None = None,
+) -> tuple[str, list[dict], list[str], list[str] | None]:
     if not turns:
-        return "", [], []
+        return "", [], [], None
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key or api_key == "your_api_key_here":
-        return _fallback_summary(turns), [], []
+        return _fallback_summary(turns), [], [], None
 
     now = datetime.now()
     context_lines = [f"기준 날짜: {now.strftime('%Y-%m-%d')} ({WEEKDAY_LABELS_KO[now.weekday()]}요일)"]
@@ -243,6 +246,14 @@ def _analyze_turns(
         context_lines.extend(
             f"- {r['routine_id']}: {r['title']} ({r['time_of_day']})"
             for r in pending_routines
+        )
+    if injected_notes:
+        context_lines.append(
+            "이번 대화에 주입된 미전달 가족 메모 목록(말벗이 실제로 전달한 항목의 id만 delivered_note_ids에 포함):"
+        )
+        context_lines.extend(
+            f"- {n['note_id']}: ({n['author']}) {n['content']}"
+            for n in injected_notes
         )
     dialogue_text = "\n".join(
         context_lines
@@ -270,7 +281,12 @@ def _analyze_turns(
                 )
             parsed = SessionAnalysis.model_validate_json(result.text or "")
             summary = parsed.summary.strip() or _fallback_summary(turns)
-            return summary, [fact.model_dump() for fact in parsed.facts], parsed.completed_routine_ids
+            return (
+                summary,
+                [fact.model_dump() for fact in parsed.facts],
+                parsed.completed_routine_ids,
+                parsed.delivered_note_ids,
+            )
         except (errors.APIError, RequestError, ValueError) as exc:
             code = getattr(exc, "code", None)
             logger.warning(
@@ -281,7 +297,52 @@ def _analyze_turns(
             )
             if attempt == 0:
                 time.sleep(0.5)
-    return _fallback_summary(turns), [], []
+    return _fallback_summary(turns), [], [], None
+
+
+def _find_related_session_ids_to_exclude(
+    deleted_fact: dict,
+    candidate_sessions: list[dict],
+) -> list[str]:
+    if not candidate_sessions:
+        return []
+    api_key = os.getenv("GEMINI_API_KEY")
+    if not api_key or api_key == "your_api_key_here":
+        return []
+    fact_meta = ", ".join(
+        part
+        for part in (
+            deleted_fact.get("category"),
+            deleted_fact.get("fact_key"),
+            deleted_fact.get("event_at"),
+            deleted_fact.get("place"),
+        )
+        if part
+    )
+    lines = [
+        f"삭제된 기억: {deleted_fact.get('content', '')} ({fact_meta})",
+        "최근 대화 요약 목록:",
+    ]
+    lines.extend(
+        f"- {item['session_id']}: {item['summary']}" for item in candidate_sessions
+    )
+    try:
+        with genai.Client(api_key=api_key) as client:
+            result = client.models.generate_content(
+                model=SUMMARY_MODEL,
+                contents="\n".join(lines),
+                config=types.GenerateContentConfig(
+                    system_instruction=MEMORY_EXCLUSION_SYSTEM_PROMPT,
+                    response_mime_type="application/json",
+                    response_schema=MemoryExclusionResult,
+                    temperature=0.0,
+                ),
+            )
+        parsed = MemoryExclusionResult.model_validate_json(result.text or "")
+        return parsed.excluded_session_ids
+    except (errors.APIError, RequestError, ValueError) as exc:
+        logger.warning("Related session exclusion lookup failed (%s)", type(exc).__name__)
+        return []
 
 
 @app.get("/health")
@@ -333,14 +394,22 @@ def complete_session(session_id: str, request: CompleteSessionRequest | None = N
         extracted_facts: list[dict] = []
         completed_routine_ids: list[str] = []
         pending_routine_ids: set[str] = set()
+        injected_notes: list[dict] = []
+        verified_delivered_note_ids: list[str] | None = None
     else:
         existing_keys = [fact["fact_key"] for fact in storage.list_memory_facts(limit=20)]
         pending_routines = storage.list_today_pending_routines(now.date())
         pending_routine_ids = {r["routine_id"] for r in pending_routines}
-        summary, extracted_facts, completed_routine_ids = _analyze_turns(
+        injected_notes = (
+            storage.list_pending_family_notes_by_ids(request.delivered_note_ids)
+            if request is not None and request.delivered_note_ids is not None
+            else []
+        )
+        summary, extracted_facts, completed_routine_ids, verified_delivered_note_ids = _analyze_turns(
             session["turns"],
             existing_keys=existing_keys,
             pending_routines=pending_routines,
+            injected_notes=injected_notes,
         )
     result = storage.complete_session(session_id, summary)
     saved_facts = (
@@ -364,7 +433,20 @@ def complete_session(session_id: str, request: CompleteSessionRequest | None = N
     )
     if any(t["turn_no"] >= 1 for t in session["turns"]):
         if request is not None and request.delivered_note_ids is not None:
-            storage.mark_family_notes_delivered(request.delivered_note_ids)
+            if request.summary is not None:
+                storage.mark_family_notes_delivered(request.delivered_note_ids)
+            elif verified_delivered_note_ids is not None:
+                injected_id_set = {n["note_id"] for n in injected_notes}
+                valid_delivered_note_ids = [
+                    nid
+                    for nid in dict.fromkeys(
+                        nid.strip()
+                        for nid in verified_delivered_note_ids
+                        if isinstance(nid, str) and nid.strip()
+                    )
+                    if nid in injected_id_set
+                ]
+                storage.mark_family_notes_delivered(valid_delivered_note_ids)
         else:
             storage.mark_family_notes_delivered_before(
                 session["started_at"],
@@ -447,8 +529,22 @@ def update_memory_fact(fact_id: str, request: MemoryFactUpdateRequest):
 
 @app.delete("/v1/memory-facts/{fact_id}")
 def delete_memory_fact(fact_id: str):
-    if not storage.delete_memory_fact(fact_id):
+    deleted_fact = storage.get_memory_fact(fact_id)
+    if deleted_fact is None or not storage.delete_memory_fact(fact_id):
         raise HTTPException(status_code=404, detail="Memory fact not found.")
+    candidates = storage.list_active_memory_sessions(limit=10)
+    if candidates:
+        candidate_ids = {s["session_id"] for s in candidates}
+        related_ids = _find_related_session_ids_to_exclude(deleted_fact, candidates)
+        valid_related_ids = [
+            sid
+            for sid in dict.fromkeys(
+                sid.strip() for sid in related_ids if isinstance(sid, str) and sid.strip()
+            )
+            if sid in candidate_ids
+        ]
+        if valid_related_ids:
+            storage.exclude_sessions_from_memory(valid_related_ids)
     return {"deleted": True}
 
 
