@@ -1554,7 +1554,7 @@ private fun MemoryFactsTab(refreshTick: Int) {
             },
             text = {
                 Text(
-                    text = "\"${targetDelete.content}\" 기록이 다음 대화 기억에서도 삭제됩니다.",
+                    text = "\"${targetDelete.content}\" 기록이 삭제되며, 이 기록이 추출된 대화 요약도 다음 대화 기억에서 제외됩니다.\n(다른 대화 요약에 남은 내용은 지난 이야기에서 삭제해 주세요.)",
                     fontSize = 15.sp,
                     lineHeight = 22.sp,
                 )

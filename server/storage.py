@@ -106,10 +106,19 @@ def init_db(db_path: Path | None = None) -> None:
                 id TEXT PRIMARY KEY,
                 started_at TEXT NOT NULL,
                 ended_at TEXT,
-                summary TEXT NOT NULL DEFAULT ''
+                summary TEXT NOT NULL DEFAULT '',
+                memory_excluded INTEGER NOT NULL DEFAULT 0
             )
             """
         )
+        session_columns = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(sessions)").fetchall()
+        }
+        if "memory_excluded" not in session_columns:
+            conn.execute(
+                "ALTER TABLE sessions ADD COLUMN memory_excluded INTEGER NOT NULL DEFAULT 0"
+            )
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS turns (
@@ -296,7 +305,7 @@ def get_recent_summaries(limit: int = 3, db_path: Path | None = None) -> list[st
     init_db(db_path)
     with closing(_connect(db_path)) as conn:
         rows = conn.execute(
-            "SELECT summary FROM sessions WHERE summary != '' ORDER BY started_at DESC LIMIT ?",
+            "SELECT summary FROM sessions WHERE summary != '' AND memory_excluded = 0 ORDER BY started_at DESC LIMIT ?",
             (limit,),
         ).fetchall()
     return [row["summary"] for row in rows]
@@ -522,8 +531,19 @@ def list_memory_facts(
 def delete_memory_fact(fact_id: str, db_path: Path | None = None) -> bool:
     init_db(db_path)
     with closing(_connect(db_path)) as conn, conn:
-        cursor = conn.execute("DELETE FROM memory_facts WHERE id = ?", (fact_id,))
-    return cursor.rowcount > 0
+        existing = conn.execute(
+            "SELECT session_id FROM memory_facts WHERE id = ?",
+            (fact_id,),
+        ).fetchone()
+        if existing is None:
+            return False
+        conn.execute("DELETE FROM memory_facts WHERE id = ?", (fact_id,))
+        if existing["session_id"]:
+            conn.execute(
+                "UPDATE sessions SET memory_excluded = 1 WHERE id = ?",
+                (existing["session_id"],),
+            )
+    return True
 
 
 def reset_family_note_delivery(note_id: str, db_path: Path | None = None) -> dict | None:

@@ -463,6 +463,69 @@ def test_delete_session_cascades_memory_facts(tmp_path, monkeypatch):
     assert client.get("/v1/memory-facts").json()["facts"] == []
 
 
+def test_delete_memory_fact_excludes_linked_session_summary_from_live_token_while_keeping_history(tmp_path, monkeypatch):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
+    client = TestClient(main.app)
+
+    s1 = client.post("/v1/sessions").json()["session_id"]
+    storage.upsert_memory_facts(
+        s1,
+        [
+            {
+                "category": "schedule",
+                "fact_key": "치과_예약",
+                "content": "치과 예약 오후 3시",
+                "status": "예정",
+                "event_at": "2026-12-18T15:00",
+            }
+        ],
+    )
+    client.post(f"/v1/sessions/{s1}/complete", json={"summary": "내일 오후 3시 치과 예약이 있음."})
+    time.sleep(0.01)
+
+    s2 = client.post("/v1/sessions").json()["session_id"]
+    storage.upsert_memory_facts(
+        s2,
+        [{"category": "preference", "fact_key": "좋아하는_음식", "content": "국수를 좋아하심", "status": "완료"}],
+    )
+    client.post(f"/v1/sessions/{s2}/complete", json={"summary": "오늘 점심에 국수를 드심."})
+
+    facts = client.get("/v1/memory-facts").json()["facts"]
+    dental_fact = next(f for f in facts if f["fact_key"] == "치과_예약")
+    assert client.delete(f"/v1/memory-facts/{dental_fact['fact_id']}").status_code == 200
+
+    sessions = client.get("/v1/sessions").json()["sessions"]
+    assert {s["session_id"] for s in sessions} == {s1, s2}
+
+    captured = {}
+
+    class FakeAuthTokens:
+        def create(self, config):
+            captured["config"] = config
+            return SimpleNamespace(name="auth_tokens/fake-token")
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.auth_tokens = FakeAuthTokens()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(main.genai, "Client", FakeClient)
+    monkeypatch.setattr(main, "_get_current_weather_summary", lambda *args, **kwargs: None)
+
+    res = client.post("/v1/live-tokens")
+    assert res.status_code == 200
+    instruction = captured["config"].live_connect_constraints.config.system_instruction
+    assert "치과 예약" not in instruction
+    assert "오늘 점심에 국수를 드심." in instruction
+    assert "[이전 대화 기억]의 요약 내용과 다르면" in instruction
+
+
 def test_update_memory_fact_and_resend_family_note(tmp_path, monkeypatch):
     monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
     client = TestClient(main.app)
@@ -684,7 +747,9 @@ def test_init_db_migrates_legacy_memory_facts_table(tmp_path):
     storage.init_db(db_file)
     with closing(sqlite3.connect(db_file)) as conn:
         cols = {row[1] for row in conn.execute("PRAGMA table_info(memory_facts)").fetchall()}
+        session_cols = {row[1] for row in conn.execute("PRAGMA table_info(sessions)").fetchall()}
     assert {"event_at", "place"}.issubset(cols)
+    assert "memory_excluded" in session_cols
 
     session = storage.create_session(db_path=db_file)
     saved = storage.upsert_memory_facts(
