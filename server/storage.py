@@ -465,26 +465,52 @@ def list_memory_facts(
     category: str | None = None,
     limit: int = 20,
     db_path: Path | None = None,
+    now: datetime | None = None,
 ) -> list[dict]:
     init_db(db_path)
+    reference_now = now or datetime.now()
+    today_str = reference_now.strftime("%Y-%m-%d")
+    now_iso = reference_now.strftime("%Y-%m-%dT%H:%M")
     where_clause = "WHERE category = ? " if category else ""
-    params: tuple = (category, limit) if category else (limit,)
+    params: tuple = (
+        (today_str, now_iso, category, limit)
+        if category
+        else (today_str, now_iso, limit)
+    )
     with closing(_connect(db_path)) as conn:
         rows = conn.execute(
             f"""
-            SELECT id AS fact_id, session_id, category, fact_key, content, status, event_at, place, updated_at
-            FROM memory_facts
-            {where_clause}ORDER BY
-                CASE
-                    WHEN status = '예정' AND event_at IS NOT NULL AND event_at != '' THEN 0
-                    WHEN status = '미확인' THEN 1
-                    WHEN status = '예정' THEN 2
-                    ELSE 3
-                END ASC,
-                CASE
-                    WHEN status = '예정' AND event_at IS NOT NULL AND event_at != '' THEN event_at
-                    ELSE ''
-                END ASC,
+            WITH ranked AS (
+                SELECT
+                    id AS fact_id,
+                    session_id,
+                    category,
+                    fact_key,
+                    content,
+                    status,
+                    event_at,
+                    place,
+                    updated_at,
+                    CASE
+                        WHEN status = '예정' AND event_at IS NOT NULL AND event_at != ''
+                            AND (
+                                (LENGTH(event_at) = 10 AND event_at >= ?)
+                                OR (LENGTH(event_at) > 10 AND event_at >= ?)
+                            ) THEN 0
+                        WHEN status = '미확인' THEN 1
+                        WHEN status = '예정' AND event_at IS NOT NULL AND event_at != '' THEN 2
+                        WHEN status = '예정' THEN 3
+                        ELSE 4
+                    END AS sort_rank
+                FROM memory_facts
+                {where_clause}
+            )
+            SELECT fact_id, session_id, category, fact_key, content, status, event_at, place, updated_at
+            FROM ranked
+            ORDER BY
+                sort_rank ASC,
+                CASE WHEN sort_rank = 0 THEN event_at ELSE '' END ASC,
+                CASE WHEN sort_rank = 2 THEN event_at ELSE '' END DESC,
                 updated_at DESC
             LIMIT ?
             """,

@@ -560,7 +560,7 @@ def create_live_token(
     )
     memory_facts = [
         fact
-        for fact in storage.list_memory_facts(limit=10)
+        for fact in storage.list_memory_facts(limit=10, now=now)
         if not (fact.get("category") in ("meal", "medication") and fact.get("status") == "완료")
     ]
     due_routines = storage.list_due_routines(now)

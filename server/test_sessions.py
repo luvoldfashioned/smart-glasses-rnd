@@ -754,7 +754,10 @@ def test_list_memory_facts_priority_sort_and_coalesce_update(tmp_path, monkeypat
         ],
     )
 
-    keys_in_order = [f["fact_key"] for f in storage.list_memory_facts()]
+    keys_in_order = [
+        f["fact_key"]
+        for f in storage.list_memory_facts(now=datetime(2026, 12, 16, 15, 0))
+    ]
     assert keys_in_order == ["가까운_일정", "먼_일정", "점심_약", "미정_외출", "아침_식사"]
 
     updated = storage.upsert_memory_facts(
@@ -772,6 +775,91 @@ def test_list_memory_facts_priority_sort_and_coalesce_update(tmp_path, monkeypat
     )
     assert updated[0]["place"] == "한양병원"
     assert updated[0]["event_at"] == "2026-12-17T11:00"
+
+
+def test_list_memory_facts_puts_past_scheduled_behind_upcoming_without_auto_completing(tmp_path, monkeypatch):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    sid = storage.create_session()["session_id"]
+    ref_now = datetime(2026, 12, 17, 11, 0)
+
+    storage.upsert_memory_facts(
+        sid,
+        [{"category": "meal", "fact_key": "아침_식사", "content": "아침 식사함", "status": "완료"}],
+    )
+    storage.upsert_memory_facts(
+        sid,
+        [{"category": "schedule", "fact_key": "미정_외출", "content": "이번 주 외출 예정", "status": "예정"}],
+    )
+    for idx in range(1, 11):
+        storage.upsert_memory_facts(
+            sid,
+            [
+                {
+                    "category": "schedule",
+                    "fact_key": f"과거_{idx:02d}",
+                    "content": f"지난 일정 {idx}",
+                    "status": "예정",
+                    "event_at": f"2026-12-{idx:02d}T10:00",
+                }
+            ],
+        )
+    storage.upsert_memory_facts(
+        sid,
+        [
+            {
+                "category": "schedule",
+                "fact_key": "오늘_아침_지남",
+                "content": "오늘 오전 9시 산책",
+                "status": "예정",
+                "event_at": "2026-12-17T09:00",
+            },
+            {
+                "category": "schedule",
+                "fact_key": "오늘_종일",
+                "content": "오늘 동창 모임",
+                "status": "예정",
+                "event_at": "2026-12-17",
+            },
+            {
+                "category": "schedule",
+                "fact_key": "오늘_오후",
+                "content": "오늘 오후 2시 안과",
+                "status": "예정",
+                "event_at": "2026-12-17T14:00",
+            },
+            {
+                "category": "schedule",
+                "fact_key": "내일_병원",
+                "content": "내일 오전 10시 한양병원",
+                "status": "예정",
+                "event_at": "2026-12-18T10:00",
+            },
+            {
+                "category": "medication",
+                "fact_key": "점심_약",
+                "content": "점심 약 확인 필요",
+                "status": "미확인",
+            },
+        ],
+    )
+
+    top_ten = storage.list_memory_facts(limit=10, now=ref_now)
+    top_keys = [f["fact_key"] for f in top_ten]
+    assert top_keys[:6] == [
+        "오늘_종일",
+        "오늘_오후",
+        "내일_병원",
+        "점심_약",
+        "오늘_아침_지남",
+        "과거_10",
+    ]
+
+    past_facts = [f for f in top_ten if f["fact_key"] == "오늘_아침_지남" or f["fact_key"].startswith("과거_")]
+    assert past_facts
+    assert all(f["status"] == "예정" for f in past_facts)
+
+    all_facts = storage.list_memory_facts(limit=20, now=ref_now)
+    assert [f["fact_key"] for f in all_facts][-2:] == ["미정_외출", "아침_식사"]
 
 
 def test_memory_fact_event_at_place_extraction_patch_and_live_token(tmp_path, monkeypatch):
