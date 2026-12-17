@@ -256,19 +256,47 @@ class CompanionVoiceService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private fun startStandby(startId: Int, fromSystemRestart: Boolean): Int {
+        if (!hasBluetoothPermission()) {
+            standbyActive = false
+            _bleState.value = BleStandbyUiState()
+            stopSelfResult(startId)
+            return START_NOT_STICKY
+        }
+        standbyActive = true
+        val text = if (sessionJob != null) "안경과 대화 중이에요" else standbyNotificationText()
+        val foregroundResult = runCatching {
+            startForegroundTyped(
+                mode = if (sessionJob != null) activeTransportMode else VoiceTransportMode.BLE,
+                contentText = text,
+            )
+        }
+        if (foregroundResult.isFailure) {
+            Log.w(
+                "W610Ble",
+                "Failed to restore BLE standby foreground (${foregroundResult.exceptionOrNull()?.javaClass?.simpleName})",
+            )
+            standbyActive = false
+            _bleState.value = BleStandbyUiState()
+            stopSelfResult(startId)
+            return START_NOT_STICKY
+        }
+        ensureBleObserverStarted()
+        _bleState.update { it.copy(standbyActive = true) }
+        if (fromSystemRestart) {
+            Log.i("W610Ble", "Restored BLE standby after system restart")
+        }
+        return START_STICKY
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         latestStartId = startId
-        when (intent?.action) {
+        if (intent == null) {
+            return startStandby(startId = startId, fromSystemRestart = true)
+        }
+        when (intent.action) {
             ACTION_START_STANDBY -> {
-                standbyActive = true
-                val text = if (sessionJob != null) "안경과 대화 중이에요" else standbyNotificationText()
-                startForegroundTyped(
-                    mode = if (sessionJob != null) activeTransportMode else VoiceTransportMode.BLE,
-                    contentText = text,
-                )
-                ensureBleObserverStarted()
-                _bleState.update { it.copy(standbyActive = true) }
-                return START_STICKY
+                return startStandby(startId = startId, fromSystemRestart = false)
             }
             ACTION_STOP_STANDBY -> {
                 standbyActive = false
@@ -297,28 +325,36 @@ class CompanionVoiceService : Service() {
                 }
                 return if (standbyActive) START_STICKY else START_NOT_STICKY
             }
-        }
+            ACTION_START -> {
+                val playStartChime = intent.getBooleanExtra(EXTRA_PLAY_START_CHIME, true)
+                val mode = if (intent.getStringExtra(EXTRA_TRANSPORT_MODE) == VoiceTransportMode.BLE.name) {
+                    VoiceTransportMode.BLE
+                } else {
+                    VoiceTransportMode.SCO
+                }
+                // 취소된 작업도 종료음을 재생하고 SCO를 해제할 때까지 포그라운드 상태를 유지한다.
+                if (sessionJob != null) {
+                    startForegroundTyped(activeTransportMode, "안경과 대화 중이에요")
+                    return if (standbyActive) START_STICKY else START_NOT_STICKY
+                }
 
-        val playStartChime = intent?.getBooleanExtra(EXTRA_PLAY_START_CHIME, true) ?: true
-        val mode = if (intent?.getStringExtra(EXTRA_TRANSPORT_MODE) == VoiceTransportMode.BLE.name) {
-            VoiceTransportMode.BLE
-        } else {
-            VoiceTransportMode.SCO
+                activeTransportMode = mode
+                startForegroundTyped(mode, "안경과 대화를 유지하고 있어요")
+                if (mode == VoiceTransportMode.BLE) {
+                    standbyActive = true
+                    ensureBleObserverStarted()
+                }
+                startVoiceSessionInternal(mode = mode, playStartChime = playStartChime)
+                return if (standbyActive) START_STICKY else START_NOT_STICKY
+            }
+            else -> {
+                Log.w("W610Ble", "Ignored unexpected service action: ${intent.action}")
+                if (!standbyActive && sessionJob == null) {
+                    stopSelfResult(startId)
+                }
+                return if (standbyActive) START_STICKY else START_NOT_STICKY
+            }
         }
-        // 취소된 작업도 종료음을 재생하고 SCO를 해제할 때까지 포그라운드 상태를 유지한다.
-        if (sessionJob != null) {
-            startForegroundTyped(activeTransportMode, "안경과 대화 중이에요")
-            return if (standbyActive) START_STICKY else START_NOT_STICKY
-        }
-
-        activeTransportMode = mode
-        startForegroundTyped(mode, "안경과 대화를 유지하고 있어요")
-        if (mode == VoiceTransportMode.BLE) {
-            standbyActive = true
-            ensureBleObserverStarted()
-        }
-        startVoiceSessionInternal(mode = mode, playStartChime = playStartChime)
-        return if (standbyActive) START_STICKY else START_NOT_STICKY
     }
 
     private fun startVoiceSessionInternal(mode: VoiceTransportMode, playStartChime: Boolean) {
