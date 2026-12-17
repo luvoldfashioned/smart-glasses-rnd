@@ -106,10 +106,19 @@ def init_db(db_path: Path | None = None) -> None:
                 id TEXT PRIMARY KEY,
                 started_at TEXT NOT NULL,
                 ended_at TEXT,
-                summary TEXT NOT NULL DEFAULT ''
+                summary TEXT NOT NULL DEFAULT '',
+                memory_excluded INTEGER NOT NULL DEFAULT 0
             )
             """
         )
+        session_columns = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(sessions)").fetchall()
+        }
+        if "memory_excluded" not in session_columns:
+            conn.execute(
+                "ALTER TABLE sessions ADD COLUMN memory_excluded INTEGER NOT NULL DEFAULT 0"
+            )
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS turns (
@@ -296,10 +305,48 @@ def get_recent_summaries(limit: int = 3, db_path: Path | None = None) -> list[st
     init_db(db_path)
     with closing(_connect(db_path)) as conn:
         rows = conn.execute(
-            "SELECT summary FROM sessions WHERE summary != '' ORDER BY started_at DESC LIMIT ?",
+            "SELECT summary FROM sessions WHERE summary != '' AND memory_excluded = 0 ORDER BY started_at DESC LIMIT ?",
             (limit,),
         ).fetchall()
     return [row["summary"] for row in rows]
+
+
+def list_active_memory_sessions(limit: int = 10, db_path: Path | None = None) -> list[dict]:
+    init_db(db_path)
+    with closing(_connect(db_path)) as conn:
+        rows = conn.execute(
+            """
+            SELECT id AS session_id, summary
+            FROM sessions
+            WHERE summary != '' AND memory_excluded = 0
+            ORDER BY started_at DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def exclude_sessions_from_memory(session_ids: list[str], db_path: Path | None = None) -> int:
+    init_db(db_path)
+    cleaned_ids = list(
+        dict.fromkeys(
+            sid.strip() for sid in session_ids if isinstance(sid, str) and sid.strip()
+        )
+    )
+    if not cleaned_ids:
+        return 0
+    placeholders = ",".join("?" for _ in cleaned_ids)
+    with closing(_connect(db_path)) as conn, conn:
+        cursor = conn.execute(
+            f"""
+            UPDATE sessions
+            SET memory_excluded = 1
+            WHERE memory_excluded = 0 AND id IN ({placeholders})
+            """,
+            tuple(cleaned_ids),
+        )
+    return cursor.rowcount
 
 
 def create_family_note(
@@ -344,6 +391,32 @@ def list_family_notes(
     return [dict(row) for row in rows]
 
 
+def list_pending_family_notes_by_ids(
+    note_ids: list[str],
+    db_path: Path | None = None,
+) -> list[dict]:
+    init_db(db_path)
+    cleaned_ids = list(
+        dict.fromkeys(
+            nid.strip() for nid in note_ids if isinstance(nid, str) and nid.strip()
+        )
+    )
+    if not cleaned_ids:
+        return []
+    placeholders = ",".join("?" for _ in cleaned_ids)
+    with closing(_connect(db_path)) as conn:
+        rows = conn.execute(
+            f"""
+            SELECT id AS note_id, author, content, created_at, delivered_at
+            FROM family_notes
+            WHERE delivered_at IS NULL AND id IN ({placeholders})
+            ORDER BY created_at DESC
+            """,
+            tuple(cleaned_ids),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
 def delete_family_note(note_id: str, db_path: Path | None = None) -> bool:
     init_db(db_path)
     with closing(_connect(db_path)) as conn, conn:
@@ -351,21 +424,64 @@ def delete_family_note(note_id: str, db_path: Path | None = None) -> bool:
     return cursor.rowcount > 0
 
 
+def mark_family_notes_delivered(
+    note_ids: list[str],
+    db_path: Path | None = None,
+) -> int:
+    init_db(db_path)
+    cleaned_ids = list(
+        dict.fromkeys(
+            nid.strip() for nid in note_ids if isinstance(nid, str) and nid.strip()
+        )
+    )
+    if not cleaned_ids:
+        return 0
+    delivered_at = datetime.now(timezone.utc).isoformat()
+    placeholders = ",".join("?" for _ in cleaned_ids)
+    with closing(_connect(db_path)) as conn, conn:
+        cursor = conn.execute(
+            f"""
+            UPDATE family_notes
+            SET delivered_at = ?
+            WHERE delivered_at IS NULL AND id IN ({placeholders})
+            """,
+            (delivered_at, *cleaned_ids),
+        )
+    return cursor.rowcount
+
+
 def mark_family_notes_delivered_before(
     cutoff_iso: str,
+    limit: int | None = None,
     db_path: Path | None = None,
 ) -> int:
     init_db(db_path)
     delivered_at = datetime.now(timezone.utc).isoformat()
     with closing(_connect(db_path)) as conn, conn:
-        cursor = conn.execute(
-            """
-            UPDATE family_notes
-            SET delivered_at = ?
-            WHERE delivered_at IS NULL AND created_at <= ?
-            """,
-            (delivered_at, cutoff_iso),
-        )
+        if limit is not None:
+            cursor = conn.execute(
+                """
+                UPDATE family_notes
+                SET delivered_at = ?
+                WHERE id IN (
+                    SELECT id
+                    FROM family_notes
+                    WHERE delivered_at IS NULL AND created_at <= ?
+                    ORDER BY created_at DESC
+                    LIMIT ?
+                )
+                """,
+                (delivered_at, cutoff_iso, limit),
+            )
+        else:
+            cursor = conn.execute(
+                """
+                UPDATE family_notes
+                SET delivered_at = ?
+                WHERE delivered_at IS NULL AND created_at <= ?
+                """,
+                (delivered_at, cutoff_iso),
+            )
     return cursor.rowcount
 
 
@@ -422,26 +538,52 @@ def list_memory_facts(
     category: str | None = None,
     limit: int = 20,
     db_path: Path | None = None,
+    now: datetime | None = None,
 ) -> list[dict]:
     init_db(db_path)
+    reference_now = now or datetime.now()
+    today_str = reference_now.strftime("%Y-%m-%d")
+    now_iso = reference_now.strftime("%Y-%m-%dT%H:%M")
     where_clause = "WHERE category = ? " if category else ""
-    params: tuple = (category, limit) if category else (limit,)
+    params: tuple = (
+        (today_str, now_iso, category, limit)
+        if category
+        else (today_str, now_iso, limit)
+    )
     with closing(_connect(db_path)) as conn:
         rows = conn.execute(
             f"""
-            SELECT id AS fact_id, session_id, category, fact_key, content, status, event_at, place, updated_at
-            FROM memory_facts
-            {where_clause}ORDER BY
-                CASE
-                    WHEN status = '예정' AND event_at IS NOT NULL AND event_at != '' THEN 0
-                    WHEN status = '미확인' THEN 1
-                    WHEN status = '예정' THEN 2
-                    ELSE 3
-                END ASC,
-                CASE
-                    WHEN status = '예정' AND event_at IS NOT NULL AND event_at != '' THEN event_at
-                    ELSE ''
-                END ASC,
+            WITH ranked AS (
+                SELECT
+                    id AS fact_id,
+                    session_id,
+                    category,
+                    fact_key,
+                    content,
+                    status,
+                    event_at,
+                    place,
+                    updated_at,
+                    CASE
+                        WHEN status = '예정' AND event_at IS NOT NULL AND event_at != ''
+                            AND (
+                                (LENGTH(event_at) = 10 AND event_at >= ?)
+                                OR (LENGTH(event_at) > 10 AND event_at >= ?)
+                            ) THEN 0
+                        WHEN status = '미확인' THEN 1
+                        WHEN status = '예정' AND event_at IS NOT NULL AND event_at != '' THEN 2
+                        WHEN status = '예정' THEN 3
+                        ELSE 4
+                    END AS sort_rank
+                FROM memory_facts
+                {where_clause}
+            )
+            SELECT fact_id, session_id, category, fact_key, content, status, event_at, place, updated_at
+            FROM ranked
+            ORDER BY
+                sort_rank ASC,
+                CASE WHEN sort_rank = 0 THEN event_at ELSE '' END ASC,
+                CASE WHEN sort_rank = 2 THEN event_at ELSE '' END DESC,
                 updated_at DESC
             LIMIT ?
             """,
@@ -450,11 +592,36 @@ def list_memory_facts(
     return [dict(row) for row in rows]
 
 
+def get_memory_fact(fact_id: str, db_path: Path | None = None) -> dict | None:
+    init_db(db_path)
+    with closing(_connect(db_path)) as conn:
+        row = conn.execute(
+            """
+            SELECT id AS fact_id, session_id, category, fact_key, content, status, event_at, place, updated_at
+            FROM memory_facts
+            WHERE id = ?
+            """,
+            (fact_id,),
+        ).fetchone()
+    return dict(row) if row is not None else None
+
+
 def delete_memory_fact(fact_id: str, db_path: Path | None = None) -> bool:
     init_db(db_path)
     with closing(_connect(db_path)) as conn, conn:
-        cursor = conn.execute("DELETE FROM memory_facts WHERE id = ?", (fact_id,))
-    return cursor.rowcount > 0
+        existing = conn.execute(
+            "SELECT session_id FROM memory_facts WHERE id = ?",
+            (fact_id,),
+        ).fetchone()
+        if existing is None:
+            return False
+        conn.execute("DELETE FROM memory_facts WHERE id = ?", (fact_id,))
+        if existing["session_id"]:
+            conn.execute(
+                "UPDATE sessions SET memory_excluded = 1 WHERE id = ?",
+                (existing["session_id"],),
+            )
+    return True
 
 
 def reset_family_note_delivery(note_id: str, db_path: Path | None = None) -> dict | None:
@@ -683,8 +850,12 @@ def mark_routines_completed(
     with closing(_connect(db_path)) as conn, conn:
         for rid in dict.fromkeys(cleaned_ids):
             cursor = conn.execute(
-                "UPDATE routines SET last_completed_date = ? WHERE id = ?",
-                (completed_date, rid),
+                """
+                UPDATE routines
+                SET last_completed_date = ?
+                WHERE id = ? AND enabled = 1 AND (last_completed_date IS NULL OR last_completed_date != ?)
+                """,
+                (completed_date, rid, completed_date),
             )
             if cursor.rowcount > 0:
                 marked.append(rid)

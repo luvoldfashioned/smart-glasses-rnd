@@ -97,6 +97,7 @@ internal suspend fun checkLiveConnection(): String =
 internal suspend fun withLiveConnection(
     manualActivity: Boolean = false,
     context: Context? = null,
+    onInjectedNoteIds: (List<String>?) -> Unit = {},
     useSession: suspend (WebSocket, ReceiveChannel<JSONObject>) -> String,
 ): String = withContext(Dispatchers.IO) {
     val coarseLocation = context?.let { resolveCoarseLocation(it) }
@@ -112,10 +113,24 @@ internal suspend fun withLiveConnection(
         .url(tokenUrl)
         .post(ByteArray(0).toRequestBody())
         .build()
-    val token = try {
+    val (token, injectedNoteIds) = try {
         liveCheckClient.newCall(tokenRequest).execute().use { response ->
             if (!response.isSuccessful) return@withContext "토큰 발급 실패 (HTTP ${response.code})"
-            JSONObject(response.body?.string().orEmpty()).optString("token")
+            val json = JSONObject(response.body?.string().orEmpty())
+            val noteIds = if (json.has("injected_note_ids")) {
+                val array = json.optJSONArray("injected_note_ids")
+                buildList<String> {
+                    if (array != null) {
+                        for (index in 0 until array.length()) {
+                            val id = array.optString(index)
+                            if (id.isNotBlank()) add(id)
+                        }
+                    }
+                }
+            } else {
+                null
+            }
+            json.optString("token") to noteIds
         }
     } catch (_: IOException) {
         return@withContext "PC의 토큰 서버에 연결하지 못했습니다"
@@ -123,6 +138,7 @@ internal suspend fun withLiveConnection(
         return@withContext "토큰 서버 응답을 읽지 못했습니다"
     }
     if (token.isBlank()) return@withContext "토큰 서버 응답에 토큰이 없습니다"
+    onInjectedNoteIds(injectedNoteIds)
 
     val ready = CompletableDeferred<Boolean>()
     val messages = Channel<JSONObject>(256)

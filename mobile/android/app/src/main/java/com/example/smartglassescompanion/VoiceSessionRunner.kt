@@ -178,7 +178,13 @@ internal suspend fun Context.runVoiceSession(
     onPartialTranscript: (String, String) -> Unit = { _, _ -> },
     playStartChime: Boolean = true,
     transport: VoiceAudioTransport = ScoVoiceTransport(this),
-): String = withLiveConnection(manualActivity = transport.manualActivity, context = this) { socket, messages ->
+): String {
+    var injectedNoteIds: List<String>? = null
+    return withLiveConnection(
+        manualActivity = transport.manualActivity,
+        context = this,
+        onInjectedNoteIds = { injectedNoteIds = it },
+    ) { socket, messages ->
     var outputDevice: AudioDeviceInfo? = null
     var serverSessionId: String? = null
     var recordedTurns = 0
@@ -265,12 +271,13 @@ internal suspend fun Context.runVoiceSession(
             transport.release()
             serverSessionId?.let { sid ->
                 if (recordedTurns > 0) {
-                    completeServerSession(sid)
+                    completeServerSession(sid, injectedNoteIds)
                 } else {
                     deleteServerSession(sid)
                 }
             }
         }
+    }
     }
 }
 
