@@ -2143,3 +2143,67 @@ def test_family_note_speaker_mapping_and_natural_prompt_rules():
     assert "(아드님) 주말에 들를게요." in instruction
     assert "(민지) 과일 보내드렸어요." in instruction
     assert "자연스러운 간접화법으로 전해 주세요" in instruction
+
+
+def test_same_day_distinct_times_split_without_place_leak_while_correction_updates(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    s1 = storage.create_session()["session_id"]
+    storage.upsert_memory_facts(
+        s1,
+        [
+            {
+                "category": "schedule",
+                "fact_key": "병원_방문",
+                "content": "12월 23일 오전 9시 가병원 진료",
+                "status": "예정",
+                "event_at": "2026-12-23T09:00",
+                "place": "가병원",
+                "evidence_kind": "statement",
+            }
+        ],
+    )
+    # 같은 날 서로 다른 구체 시각(15:00) 신규 statement → 별도 일정으로 분리 + 이전 장소 미승계
+    s2 = storage.create_session()["session_id"]
+    storage.upsert_memory_facts(
+        s2,
+        [
+            {
+                "category": "schedule",
+                "fact_key": "병원_방문",
+                "content": "12월 23일 오후 3시 별도 진료",
+                "status": "예정",
+                "event_at": "2026-12-23T15:00",
+                "place": None,
+                "evidence_kind": "statement",
+            }
+        ],
+    )
+    facts_after_split = storage.list_memory_facts(category="schedule")
+    assert len(facts_after_split) == 2
+    by_time = {f["event_at"]: f for f in facts_after_split}
+    assert by_time["2026-12-23T09:00"]["place"] == "가병원"
+    assert by_time["2026-12-23T15:00"]["place"] is None
+
+    # 기존 09:00 일정에 대한 명시적 correction → 기존 행만 갱신 + 가병원 보존
+    s3 = storage.create_session()["session_id"]
+    storage.upsert_memory_facts(
+        s3,
+        [
+            {
+                "category": "schedule",
+                "fact_key": "병원_방문",
+                "content": "12월 23일 오전 10시 가병원 진료",
+                "status": "예정",
+                "event_at": "2026-12-23T10:00",
+                "place": None,
+                "evidence_kind": "correction",
+            }
+        ],
+    )
+    facts_after_correction = storage.list_memory_facts(category="schedule")
+    assert len(facts_after_correction) == 2
+    by_time_fix = {f["event_at"]: f for f in facts_after_correction}
+    assert by_time_fix["2026-12-23T10:00"]["place"] == "가병원"
+    assert by_time_fix["2026-12-23T15:00"]["place"] is None

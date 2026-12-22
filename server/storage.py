@@ -556,13 +556,28 @@ def upsert_memory_facts(
                     (category, fact_key),
                 ).fetchone()
                 if existing is not None:
-                    existing_date = (existing["event_at"] or "")[:10]
-                    new_date = (event_at or "")[:10]
+                    existing_raw = (existing["event_at"] or "").strip()
+                    new_raw = (event_at or "").strip()
+                    existing_date = existing_raw[:10]
+                    new_date = new_raw[:10]
+                    existing_time = existing_raw[11:16] if len(existing_raw) >= 16 else ""
+                    new_time = new_raw[11:16] if len(new_raw) >= 16 else ""
                     is_relative_key = _RELATIVE_SCHEDULE_KEY_RE.search(fact_key) is not None
                     is_different_day = bool(
                         existing_date and new_date and existing_date != new_date
                     )
-                    if is_relative_key or (evidence_kind == "statement" and is_different_day):
+                    is_different_time_same_day = bool(
+                        existing_date
+                        and new_date
+                        and existing_date == new_date
+                        and existing_time
+                        and new_time
+                        and existing_time != new_time
+                    )
+                    if is_relative_key or (
+                        evidence_kind == "statement"
+                        and (is_different_day or is_different_time_same_day)
+                    ):
                         fact_key = f"{fact_key}_{uuid4().hex[:6]}"
             fact_id = str(uuid4())
             conn.execute(
