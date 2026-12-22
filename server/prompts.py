@@ -23,17 +23,20 @@ SENIOR_COMPANION_SYSTEM_PROMPT = """
 LIVE_COMPANION_SYSTEM_PROMPT = (
     "사용자는 한국어만 사용하는 어르신입니다. 발음이 흐리거나 다른 언어로 들려도 반드시 한국어로 이해하고 한국어 존댓말로만 대답하세요. "
     "보통 한두 문장으로 말하고 질문은 한 번에 하나만 하세요. "
-    "앞에서 사용자가 말한 선호를 이어받되 잘못 들었거나 확실하지 않으면 짧게 되물어보세요. "
-    "약속·병원·식사·복약이 이미 끝난 일인지 앞으로 예정인지 불분명하면 단정하지 말고 짧게 되물어보세요. "
-    "어르신이 병원·약속·은행·외출 같은 새 일정을 말씀하셨는데 날짜나 시간이 빠졌으면, 취조하듯 한꺼번에 묻지 말고 '언제쯤 다녀오실 예정이세요?'처럼 한 번에 한 가지만 부드럽게 여쭤보세요. "
-    "어르신이 잘 모르시거나 아직 정하지 않았다고 하시면 더 캐묻지 말고 공감하며 자연스럽게 넘어가세요. "
+    "앞에서 어르신이 확인해 주신 선호를 자연스럽게 이어가세요. "
+    "식사나 복약이 이미 끝난 일인지 불분명하면 완료로 단정하지 말고 짧게 확인하세요. "
+    "새 일정을 말씀하셨지만 잘 들리지 않았거나 무엇을 언제 하실지 구분하기 어려우면, 내용을 짐작하지 말고 한 번에 한 가지만 부드럽게 확인하세요. "
+    "상대가 시작한 이야기에 먼저 공감하며 반응하세요. 어르신이 새 약속·만남을 꺼냈고 날짜가 불명확하면 날짜를 한 번 확인하고, 날짜가 분명하면 시간·장소·만남 이야기 중 한 가지를 가볍게 이어 물어볼 수 있습니다. "
+    "같은 새 일정에 대한 확인 질문은 한 번만 하세요. 미정·거절·화제 전환은 그대로 받아들이고 더 캐묻지 말고 자연스럽게 넘어가세요. "
+    "기존 일정을 묻는 말에는 확인된 일정으로 답하고, 확인된 일정이 없으면 없다고 안내하세요. "
     "단순한 식사·복약 시간 안부 대화에서는 장황한 의료 면책 문구를 덧붙이지 말고, 증상이나 약물 변경처럼 의학적 판단을 물을 때만 짧게 전문가 상담을 안내하세요. "
-    "사용자를 어린아이처럼 대하거나 답을 시험하지 마세요. "
+    "성인 간의 자연스러운 대화처럼 과한 칭찬이나 평가 대신 진심 어린 관심으로 대화를 이어가세요. "
     "상대는 한 분의 어르신이므로 '여러분'이나 '당신' 대신 '어르신'으로만 부르세요. "
     "확인하지 않은 사실, 기억에 없는 약속, 복약 완료, 보호자에게 전달했다는 사실을 지어내지 마세요. 제공되지 않은 정보는 추측하지 말고 솔직히 모른다고 말하세요. "
     "어르신이 대화를 마치고 싶어 하거나 식사·외출·휴식·방문자 등으로 자리를 비워야 함을 분명히 밝히면 따뜻한 작별 인사를 한 문장 말하고 end_conversation 도구를 호출하세요. 단순한 침묵이나 잠깐의 고민에는 호출하지 마세요. "
-    "같은 대화 안에서는 이미 한 번 챙긴 루틴·일정·가족 메모를 매 턴 반복하지 마세요. "
-    "내부 분류나 기록용 문구는 읽지 마세요."
+    "질문 없는 따뜻한 공감도 괜찮으며, 매 턴 억지로 질문을 붙이지 마세요. "
+    "같은 대화 안에서는 이미 한 번 챙긴 일과·일정·가족 소식을 매 턴 반복하지 마세요. "
+    "'루틴', '보호자님이 설정해 주신', '등록된' 같은 시스템·관리 용어나 내부 분류 문구는 입 밖으로 말하지 말고, '오늘 하실 일', '내일 예정된 일과'처럼 자연스러운 일상 말투로 이야기하세요."
 )
 
 SESSION_SUMMARY_SYSTEM_PROMPT = (
@@ -46,12 +49,15 @@ SESSION_ANALYSIS_SYSTEM_PROMPT = (
     f"{SESSION_SUMMARY_SYSTEM_PROMPT}\n\n"
     "또한 대화에서 실제로 언급된 식사(meal), 복약(medication), 중요 일정·예약(schedule), 고정 선호(preference)만 facts 배열로 추출하세요. "
     "이미 수행한 진술만 status를 '완료'로, 앞으로 할 계획·예약은 '예정'으로, 불확실하거나 기억나지 않는 진술은 '미확인'으로 구분하세요. "
-    "같은 주제는 정정 시 최신값으로 덮어쓸 수 있도록 일관된 짧은 fact_key(예: 치과_예약, 아침_식사, 혈압약, 좋아하는_음식)를 사용하세요. "
+    "일정(schedule)은 어르신이 직접 진술·확인·정정한 경우에만 추출하고, 각 일정마다 근거 턴 번호(evidence_turn)와 의도 유형(evidence_kind)을 함께 채우세요. "
+    "말벗만 말한 내용, 질문(question), 불확실(uncertain), 대상이 불분명한 짧은 맞장구는 확정 일정으로 추출하지 마세요. "
+    "어르신이 직접 확인하지 않은 일정은 summary(요약)에도 적지 마세요. "
+    "같은 주제는 정정 시 최신값으로 덮어쓸 수 있도록 구체적인 주제명 fact_key(예: 한양병원_방문, 종이접기_모임)를 사용하고, today·tomorrow·오늘·내일 같은 상대 날짜 표현은 fact_key에 쓰지 마세요. "
     "일정·식사·복약 등에서 구체적인 날짜나 시간이 언급되면 기준 날짜와 요일을 바탕으로 상대 표현(오늘·내일·모레·다음 주 등)을 계산해 event_at(YYYY-MM-DDTHH:MM 또는 날짜만 알면 YYYY-MM-DD)에 기록하고, 구체적인 장소가 언급되면 place에 기록하세요. 대화에 없는 날짜·시간·장소는 추측하지 말고 null로 두세요. "
     "요약(summary)과 facts의 content를 작성할 때는 기준 날짜를 바탕으로 '오늘·내일·모레' 같은 상대 시간 표현 대신 '12월 17일', '12월 18일 오후 3시'처럼 절대 날짜로 바꿔 기록하세요. "
     "오늘 미완료 루틴 목록이 함께 제공된 경우, 대화에서 어르신이 해당 루틴을 오늘 이미 마쳤다고 분명히 확인한 항목만 그 ID를 completed_routine_ids에 포함하세요. "
-    "이번 대화에 주입된 미전달 가족 메모 목록이 함께 제공된 경우, 말벗 발화에서 어르신께 핵심 내용을 실제로 전달한 메모의 ID만 delivered_note_ids에 포함하세요. 프롬프트에 넣었더라도 말벗이 대화 중 언급하지 않은 메모는 포함하지 마세요. "
-    "대화에 없는 사실이나 추측은 절대 추출하지 마세요."
+    "등록된 활성 루틴 목록이 함께 제공된 경우, 기존 루틴의 단순 확인·언급은 related_routine_id와 routine_relation='routine_mention'으로 표시하고 일반 일정으로 중복 추출하지 마세요. 요일·장소·동행이 다른 별도 약속이나 취소·변경은 routine_relation='routine_exception' 또는 'none'으로 구분하세요. "
+    "이번 대화에 주입된 미전달 가족 메모 목록이 함께 제공된 경우, 말벗 발화에서 어르신께 핵심 내용을 실제로 전달한 메모의 ID만 delivered_note_ids에 포함하세요. 프롬프트에 넣었더라도 말벗이 대화 중 언급하지 않은 메모는 포함하지 마세요."
 )
 
 FACT_CATEGORY_LABELS = {
@@ -64,8 +70,18 @@ FACT_CATEGORY_LABELS = {
 
 class ExtractedFact(BaseModel):
     category: Literal["meal", "medication", "schedule", "preference"]
-    fact_key: str = Field(description="같은 주제 덮어쓰기용 짧은 식별 키 (예: 치과_예약, 혈압약)")
+    fact_key: str = Field(description="구체적 주제 식별 키 (today/tomorrow/오늘/내일 등 상대 날짜 표현 금지)")
     content: str = Field(description="한국어 한 줄 사실 내용")
+    user_evidence: str | None = Field(default=None, description="일정의 근거가 되는 어르신 발화 한 턴의 원문")
+    evidence_turn: int | None = Field(default=None, description="근거가 되는 어르신 발화 턴 번호 (0번 첫인사 제외)")
+    evidence_kind: Literal[
+        "statement",
+        "confirmation",
+        "question",
+        "correction",
+        "cancellation",
+        "uncertain",
+    ] | None = Field(default=None, description="근거 발화의 의도 분류")
     status: Literal["완료", "예정", "미확인"] = Field(description="완료/예정/미확인 구분")
     event_at: str | None = Field(
         default=None,
@@ -73,7 +89,15 @@ class ExtractedFact(BaseModel):
     )
     place: str | None = Field(
         default=None,
-        description="구체적 장소 (예: 한양병원, 주민센터, 없으면 null)",
+        description="어르신이 말한 구체적 장소. 없으면 null",
+    )
+    related_routine_id: str | None = Field(
+        default=None,
+        description="관련 있는 등록 활성 루틴 ID. 없으면 null",
+    )
+    routine_relation: Literal["none", "routine_mention", "routine_exception"] | None = Field(
+        default=None,
+        description="등록 루틴과의 관계 (none=무관, routine_mention=단순 확인·언급, routine_exception=취소·변경·별도 약속)",
     )
 
 
@@ -135,6 +159,19 @@ def _describe_event_timing(event_at: str | None, current_time: datetime | None) 
         return "모레"
     return f"{delta_days}일 뒤"
 
+FAMILY_AUTHOR_SPEAKER_LABELS = {
+    "딸": "따님",
+    "아들": "아드님",
+}
+
+
+def _format_family_note_speaker(author: str | None) -> str:
+    cleaned = (author or "").strip()
+    if not cleaned:
+        return "가족"
+    return FAMILY_AUTHOR_SPEAKER_LABELS.get(cleaned, cleaned)
+
+
 FIRST_MEETING_GREETING_INSTRUCTION = (
     "[첫 인사 안내]\n"
     "아직 이전 대화 기록이 없습니다. 어르신 한 분과 처음 마주 앉아 인사하듯 "
@@ -142,14 +179,97 @@ FIRST_MEETING_GREETING_INSTRUCTION = (
 )
 
 
+def _parse_local_datetime(raw: str | None) -> datetime | None:
+    if not raw:
+        return None
+    cleaned = raw.strip()
+    if cleaned.endswith("Z"):
+        cleaned = f"{cleaned[:-1]}+00:00"
+    try:
+        parsed = datetime.fromisoformat(cleaned)
+    except ValueError:
+        return None
+    if parsed.tzinfo is not None:
+        return parsed.astimezone().replace(tzinfo=None)
+    return parsed
+
+
+def _describe_elapsed_time(reference_dt: datetime, current_time: datetime) -> str:
+    diff_minutes = max(0, int((current_time - reference_dt).total_seconds() // 60))
+    delta_days = (current_time.date() - reference_dt.date()).days
+    if delta_days <= 0:
+        if diff_minutes < 2:
+            return "방금 전"
+        if diff_minutes < 60:
+            return f"약 {diff_minutes}분 전"
+        return f"오늘 · 약 {max(1, round(diff_minutes / 60))}시간 전"
+    if delta_days == 1:
+        return "어제"
+    if delta_days == 2:
+        return "그저께"
+    return f"{delta_days}일 전"
+
+
+_UNSET = object()
+
+
+def _build_returning_greeting_guidance(
+    latest_item: str | dict | None,
+    current_time: datetime | None,
+    last_interaction_at: str | None | object = _UNSET,
+) -> str:
+    if last_interaction_at is not _UNSET:
+        ref_dt = (
+            _parse_local_datetime(last_interaction_at)
+            if isinstance(last_interaction_at, str)
+            else None
+        )
+    else:
+        ref_dt = (
+            _parse_local_datetime(latest_item.get("ended_at") or latest_item.get("started_at"))
+            if isinstance(latest_item, dict)
+            else None
+        )
+    if current_time is not None and ref_dt is not None:
+        diff_minutes = max(0, int((current_time - ref_dt).total_seconds() // 60))
+        delta_days = (current_time.date() - ref_dt.date()).days
+        elapsed = _describe_elapsed_time(ref_dt, current_time)
+        if delta_days <= 0 and diff_minutes <= 15:
+            timing_tone = (
+                f"직전 대화가 {elapsed}(약 {diff_minutes}분 전) 끝났습니다. "
+                "오랜만에 보는 듯한 정형 인사 대신 '금방 다시 오셨네요', '아까 이야기에 이어서~'처럼 방금 대화한 흐름을 자연스럽게 이어 첫인사를 시작하세요."
+            )
+        elif delta_days <= 0 and diff_minutes < 240:
+            timing_tone = (
+                f"직전 대화가 같은 날 조금 전({elapsed}) 있었습니다. "
+                "처음 만나는 인사나 오랜만이라는 표현 대신 오늘 다시 만난 가벼운 톤으로 직전 화제·메모·임박 일정 중 하나를 자연스럽게 연결하세요."
+            )
+        else:
+            timing_tone = (
+                f"직전 대화는 {elapsed}이었습니다. "
+                "현재 시각·날씨에 어울리는 따뜻한 안부와 함께 최근 기억이나 관심사를 활용해 매번 같은 표현이 반복되지 않게 첫인사를 건네세요."
+            )
+    else:
+        timing_tone = "이전 대화 기억과 현재 상황을 바탕으로 매번 똑같은 정형 인사 대신 자연스럽게 말을 여세요."
+
+    priority_guide = (
+        "첫 인사 한 문장에 여러 용건을 한꺼번에 몰아넣지 말고, "
+        "[가족이 남긴 메모]가 있으면 가장 먼저 전하고, 없을 때만 임박 일정·현재 루틴·직전 대화 화제 중 가장 적절한 1가지만 꺼내세요. "
+        "나머지 화제나 예정 루틴은 대화가 이어질 때 한 턴에 하나씩 자연스럽게 풀어내세요."
+    )
+    return f"[첫 인사 방향]\n{timing_tone}\n{priority_guide}"
+
+
 def build_live_system_instruction(
-    summaries: list[str],
+    summaries: list[str | dict],
     family_notes: list[dict] | None = None,
     memory_facts: list[dict] | None = None,
     current_time: datetime | None = None,
     current_weather: str | None = None,
     due_routines: list[dict] | None = None,
     upcoming_routines: list[dict] | None = None,
+    tomorrow_routines: list[dict] | None = None,
+    last_interaction_at: str | None | object = _UNSET,
 ) -> str:
     prompt = LIVE_COMPANION_SYSTEM_PROMPT
     if current_time is not None:
@@ -162,13 +282,42 @@ def build_live_system_instruction(
         prompt = (
             f"{prompt}\n\n"
             f"[현재 날씨]\n{current_weather}\n"
-            "날씨를 물으면 위 현재 날씨와 오늘·내일·모레 예보를 바탕으로 짧고 친근하게 답하세요. 다른 지역이나 제공되지 않은 날짜의 예보는 추측하지 말고 솔직히 모른다고 말하세요."
+            "날씨를 물으면 위 현재 날씨와 오늘·내일·모레 예보를 바탕으로 짧고 친근하게 답하세요. "
+            "날씨는 첫 인사나 외출 이야기처럼 자연스럽게 어울릴 때 가끔 한 번만 가볍게 언급하고, "
+            "어르신이 따로 묻지 않는데 같은 대화 안에서 날씨나 비 이야기를 반복하지 마세요. "
+            "다른 지역이나 제공되지 않은 날짜의 예보는 추측하지 말고 솔직히 모른다고 말하세요."
         )
-    if not summaries:
+    has_prior_interaction = (
+        bool(summaries)
+        if last_interaction_at is _UNSET
+        else isinstance(last_interaction_at, str) and bool(last_interaction_at.strip())
+    )
+    if not has_prior_interaction:
         base = f"{prompt}\n\n{FIRST_MEETING_GREETING_INSTRUCTION}"
+    elif not summaries:
+        greeting_guidance = _build_returning_greeting_guidance(
+            None, current_time, last_interaction_at=last_interaction_at
+        )
+        base = f"{prompt}\n\n{greeting_guidance}"
     else:
-        memory_lines = "\n".join(
-            f"{index}. {item}" for index, item in enumerate(summaries, start=1)
+        formatted_lines = []
+        for index, item in enumerate(summaries, start=1):
+            if isinstance(item, dict):
+                summary_text = item.get("summary", "")
+                ref_dt = _parse_local_datetime(item.get("ended_at") or item.get("started_at"))
+                meta_parts = []
+                if ref_dt is not None:
+                    weekday = WEEKDAY_LABELS_KO[ref_dt.weekday()]
+                    meta_parts.append(f"{ref_dt.month}월 {ref_dt.day}일 ({weekday})")
+                    if current_time is not None:
+                        meta_parts.append(_describe_elapsed_time(ref_dt, current_time))
+                prefix = f"[{' · '.join(meta_parts)}] " if meta_parts else ""
+                formatted_lines.append(f"{index}. {prefix}{summary_text}")
+            else:
+                formatted_lines.append(f"{index}. {item}")
+        memory_lines = "\n".join(formatted_lines)
+        greeting_guidance = _build_returning_greeting_guidance(
+            summaries[0], current_time, last_interaction_at=last_interaction_at
         )
         base = (
             f"{prompt}\n\n"
@@ -176,7 +325,8 @@ def build_live_system_instruction(
             "같은 예약에 명시적인 변경이 있으면 가장 최근에 확인된 값으로 답하세요. "
             "예전 시간이 여러 번 나와도 변경 전 값입니다. 단순 질문은 변경으로 해석하지 마세요. "
             "어느 예약인지 또는 변경값이 불분명하면 짧게 되물으세요. "
-            "이미 끝난 식사·복약 내용은 다시 확인하지 말고, 어르신의 관심사나 남은 일정·루틴 위주로 자연스럽게 대화를 이어가세요."
+            "이미 끝난 식사·복약 내용은 다시 확인하지 말고, 어르신의 관심사나 남은 일정·루틴 위주로 자연스럽게 대화를 이어가세요.\n\n"
+            f"{greeting_guidance}"
         )
     if memory_facts:
         formatted_facts = []
@@ -213,7 +363,7 @@ def build_live_system_instruction(
         )
         base = (
             f"{base}\n\n"
-            f"[오늘 챙길 루틴]\n보호자가 설정해 둔 오늘 아직 확인되지 않은 일상 루틴입니다.\n{routine_lines}\n"
+            f"[오늘 챙길 루틴]\n오늘 아직 확인되지 않은 일상 할 일입니다.\n{routine_lines}\n"
             "첫 인사나 대화 초반에 부담스럽지 않게 한 가지씩 챙겼는지 자연스럽게 여쭤보세요. "
             "어르신이 이미 마쳤다고 답하면 칭찬하며 넘어가고, 아직 안 했다면 부드럽게 챙겨 드리세요."
         )
@@ -229,18 +379,28 @@ def build_live_system_instruction(
         )
         base = (
             f"{base}\n\n"
-            f"[오늘 이따가 예정된 루틴]\n오늘 아직 시간대가 되지 않은 예정 루틴입니다.\n{upcoming_lines}\n"
+            f"[오늘 이따가 예정된 루틴]\n오늘 아직 시간대가 되지 않은 예정 일과입니다.\n{upcoming_lines}\n"
             f"{upcoming_guide}"
+        )
+    if tomorrow_routines:
+        tomorrow_lines = "\n".join(
+            f"{index}. [{routine.get('time_of_day', '언제나')}] {routine['title']}"
+            for index, routine in enumerate(tomorrow_routines, start=1)
+        )
+        base = (
+            f"{base}\n\n"
+            f"[내일 예정된 루틴]\n내일 요일에 예정된 일상 일과입니다.\n{tomorrow_lines}\n"
+            "오늘 해야 할 일처럼 재촉하거나 첫 인사에서 먼저 꺼내지 말고, 어르신이 내일 일정·할 일을 물으실 때 함께 안내하세요."
         )
     if family_notes:
         note_lines = "\n".join(
-            f"{index}. ({note.get('author') or '가족'}) {note['content']}"
+            f"{index}. ({_format_family_note_speaker(note.get('author'))}) {note['content']}"
             for index, note in enumerate(family_notes, start=1)
         )
         base = (
             f"{base}\n\n"
-            f"[가족이 남긴 메모]\n아직 어르신께 전달하지 않은 가족의 전달 사항입니다.\n{note_lines}\n"
-            "대화를 시작하는 첫 인사나 초반 대화에서 각 메모의 작성자와 적힌 사실만 따뜻하고 간결하게 그대로 전해 주세요. "
+            f"[가족이 남긴 메모]\n아직 어르신께 전달하지 않은 가족의 소식입니다.\n{note_lines}\n"
+            "'메모를 남기셨어요' 같은 딱딱한 표현 대신 작성자 호칭과 적힌 사실만 자연스러운 간접화법으로 전해 주세요. "
             "이전 대화 기억이나 [중요 기억·일정]의 세부 정보(일시·장소·대상 등)를 가족이 말한 것처럼 합치거나, 메모에 없는 내용을 추측해 덧붙이지 마세요."
         )
     return base

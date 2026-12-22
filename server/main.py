@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 import logging
 import os
 import time
@@ -213,13 +213,48 @@ class RoutineUpdateRequest(BaseModel):
     completed_today: bool | None = None
 
 
+_ALLOWED_SCHEDULE_EVIDENCE_KINDS = {"statement", "confirmation", "correction"}
+
+
+def _is_valid_schedule_evidence(fact, turns_by_no: dict[int, str]) -> bool:
+    turn_no = fact.evidence_turn
+    if not isinstance(turn_no, int) or turn_no <= 0:
+        return False
+    turn_user_text = turns_by_no.get(turn_no, "")
+    if not turn_user_text:
+        return False
+    return fact.evidence_kind in _ALLOWED_SCHEDULE_EVIDENCE_KINDS
+
+
+def _is_duplicate_active_routine_schedule(
+    fact, active_routines_by_id: dict[str, dict]
+) -> bool:
+    if fact.category != "schedule" or fact.routine_relation != "routine_mention":
+        return False
+    routine_id = (fact.related_routine_id or "").strip()
+    routine = active_routines_by_id.get(routine_id)
+    if routine is None:
+        return False
+    if (fact.place or "").strip():
+        return False
+    raw_event = (fact.event_at or "").strip()
+    if len(raw_event) >= 10:
+        try:
+            event_weekday = date.fromisoformat(raw_event[:10]).weekday()
+            if event_weekday not in routine.get("weekdays", []):
+                return False
+        except ValueError:
+            pass
+    return True
+
+
 def _fallback_summary(turns: list[dict]) -> str:
     for turn in reversed(turns):
+        if turn.get("turn_no", 0) <= 0:
+            continue
         user_text = (turn.get("user_text") or "").strip()
-        assistant_text = (turn.get("assistant_text") or "").strip()
-        candidate = user_text or assistant_text
-        if candidate:
-            return candidate[:120]
+        if user_text:
+            return user_text[:120]
     return ""
 
 
@@ -227,13 +262,14 @@ def _analyze_turns(
     turns: list[dict],
     existing_keys: list[str] | None = None,
     pending_routines: list[dict] | None = None,
+    active_routines: list[dict] | None = None,
     injected_notes: list[dict] | None = None,
-) -> tuple[str, list[dict], list[str], list[str] | None]:
+) -> tuple[str, list[dict], list[str], list[str] | None, bool]:
     if not turns:
-        return "", [], [], None
+        return "", [], [], None, False
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key or api_key == "your_api_key_here":
-        return _fallback_summary(turns), [], [], None
+        return _fallback_summary(turns), [], [], None, False
 
     now = datetime.now()
     context_lines = [f"기준 날짜: {now.strftime('%Y-%m-%d')} ({WEEKDAY_LABELS_KO[now.weekday()]}요일)"]
@@ -247,6 +283,16 @@ def _analyze_turns(
             f"- {r['routine_id']}: {r['title']} ({r['time_of_day']})"
             for r in pending_routines
         )
+    if active_routines:
+        context_lines.append(
+            "등록된 활성 루틴 전체 목록(일반 일정 중복 추출 방지 참고용, 완료 후보와 별개):"
+        )
+        for r in active_routines:
+            days = ",".join(WEEKDAY_LABELS_KO[d] for d in r.get("weekdays", []) if 0 <= d <= 6)
+            done_label = "오늘 완료" if r.get("completed_today") else "오늘 미완료"
+            context_lines.append(
+                f"- {r['routine_id']}: {r['title']} (요일={days}, 시간대={r['time_of_day']}, {done_label})"
+            )
     if injected_notes:
         context_lines.append(
             "이번 대화에 주입된 미전달 가족 메모 목록(말벗이 실제로 전달한 항목의 id만 delivered_note_ids에 포함):"
@@ -281,11 +327,39 @@ def _analyze_turns(
                 )
             parsed = SessionAnalysis.model_validate_json(result.text or "")
             summary = parsed.summary.strip() or _fallback_summary(turns)
+            turns_by_no = {
+                t["turn_no"]: (t.get("user_text") or "").strip()
+                for t in turns
+                if isinstance(t.get("turn_no"), int)
+            }
+            active_routines_by_id = {
+                r["routine_id"]: r for r in (active_routines or [])
+            }
+            facts = []
+            has_rejected_schedule = False
+            for fact in parsed.facts:
+                if _is_duplicate_active_routine_schedule(fact, active_routines_by_id):
+                    continue
+                if fact.category == "schedule" and not _is_valid_schedule_evidence(
+                    fact, turns_by_no
+                ):
+                    has_rejected_schedule = True
+                    continue
+                fact_dict = fact.model_dump(
+                    exclude={
+                        "user_evidence",
+                        "evidence_turn",
+                        "related_routine_id",
+                        "routine_relation",
+                    }
+                )
+                facts.append(fact_dict)
             return (
                 summary,
-                [fact.model_dump() for fact in parsed.facts],
+                facts,
                 parsed.completed_routine_ids,
                 parsed.delivered_note_ids,
+                has_rejected_schedule,
             )
         except (errors.APIError, RequestError, ValueError) as exc:
             code = getattr(exc, "code", None)
@@ -297,7 +371,7 @@ def _analyze_turns(
             )
             if attempt == 0:
                 time.sleep(0.5)
-    return _fallback_summary(turns), [], [], None
+    return _fallback_summary(turns), [], [], None, False
 
 
 def _find_related_session_ids_to_exclude(
@@ -396,22 +470,35 @@ def complete_session(session_id: str, request: CompleteSessionRequest | None = N
         pending_routine_ids: set[str] = set()
         injected_notes: list[dict] = []
         verified_delivered_note_ids: list[str] | None = None
+        has_rejected_schedule = False
     else:
         existing_keys = [fact["fact_key"] for fact in storage.list_memory_facts(limit=20)]
         pending_routines = storage.list_today_pending_routines(now.date())
         pending_routine_ids = {r["routine_id"] for r in pending_routines}
+        active_routines = storage.list_routines(
+            today_str=now.strftime("%Y-%m-%d"), enabled_only=True
+        )
         injected_notes = (
             storage.list_pending_family_notes_by_ids(request.delivered_note_ids)
             if request is not None and request.delivered_note_ids is not None
             else []
         )
-        summary, extracted_facts, completed_routine_ids, verified_delivered_note_ids = _analyze_turns(
+        (
+            summary,
+            extracted_facts,
+            completed_routine_ids,
+            verified_delivered_note_ids,
+            has_rejected_schedule,
+        ) = _analyze_turns(
             session["turns"],
             existing_keys=existing_keys,
             pending_routines=pending_routines,
+            active_routines=active_routines,
             injected_notes=injected_notes,
         )
     result = storage.complete_session(session_id, summary)
+    if has_rejected_schedule:
+        storage.exclude_sessions_from_memory([session_id])
     saved_facts = (
         storage.upsert_memory_facts(session_id, extracted_facts)
         if extracted_facts
@@ -672,14 +759,18 @@ def create_live_token(
     ]
     due_routines = storage.list_due_routines(now)
     upcoming_routines = storage.list_upcoming_today_routines(now)
+    tomorrow_routines = storage.list_tomorrow_routines(now)
+    last_interaction_at = storage.get_last_completed_user_session_ended_at()
     system_instruction = build_live_system_instruction(
-        storage.get_recent_summaries(limit=3),
+        storage.get_recent_session_memories(limit=5),
         family_notes=pending_notes,
         memory_facts=memory_facts,
         current_time=now,
         current_weather=_get_current_weather_summary(lat=lat, lon=lon, city=city),
         due_routines=due_routines,
         upcoming_routines=upcoming_routines,
+        tomorrow_routines=tomorrow_routines,
+        last_interaction_at=last_interaction_at,
     )
 
     try:

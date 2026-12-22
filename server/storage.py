@@ -1,5 +1,5 @@
 from contextlib import closing
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import os
 from pathlib import Path
 import re
@@ -311,6 +311,44 @@ def get_recent_summaries(limit: int = 3, db_path: Path | None = None) -> list[st
     return [row["summary"] for row in rows]
 
 
+def get_recent_session_memories(limit: int = 5, db_path: Path | None = None) -> list[dict]:
+    init_db(db_path)
+    with closing(_connect(db_path)) as conn:
+        rows = conn.execute(
+            """
+            SELECT summary, started_at, ended_at
+            FROM sessions
+            WHERE summary != '' AND memory_excluded = 0
+            ORDER BY started_at DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def get_last_completed_user_session_ended_at(db_path: Path | None = None) -> str | None:
+    init_db(db_path)
+    with closing(_connect(db_path)) as conn:
+        row = conn.execute(
+            """
+            SELECT s.ended_at
+            FROM sessions s
+            WHERE s.ended_at IS NOT NULL
+              AND EXISTS (
+                  SELECT 1
+                  FROM turns t
+                  WHERE t.session_id = s.id
+                    AND t.turn_no > 0
+                    AND TRIM(t.user_text) != ''
+              )
+            ORDER BY s.ended_at DESC
+            LIMIT 1
+            """
+        ).fetchone()
+    return row["ended_at"] if row is not None else None
+
+
 def list_active_memory_sessions(limit: int = 10, db_path: Path | None = None) -> list[dict]:
     init_db(db_path)
     with closing(_connect(db_path)) as conn:
@@ -485,6 +523,56 @@ def mark_family_notes_delivered_before(
     return cursor.rowcount
 
 
+_RELATIVE_SCHEDULE_KEY_RE = re.compile(
+    r"(today|tomorrow|yesterday|오늘|내일|모레|어제)", re.IGNORECASE
+)
+
+
+def _schedule_target(
+    conn: sqlite3.Connection, key: str, when: str | None, place: str | None, kind: str | None,
+) -> tuple[str, str | None] | None:
+    # Include previously split keys even if the original row has since been deleted.
+    prefix = key + "_"
+    rows = conn.execute(
+        """SELECT fact_key, event_at, place FROM memory_facts
+           WHERE category = 'schedule' AND
+             (fact_key = ? OR substr(fact_key, 1, length(?)) = ?)""",
+        (key, prefix, prefix),
+    ).fetchall()
+    rows = [
+        row for row in rows
+        if row["fact_key"] == key
+        or re.fullmatch(r"[0-9a-f]{6}", row["fact_key"][len(prefix):])
+    ]
+    if not rows:
+        return key, when
+    if _RELATIVE_SCHEDULE_KEY_RE.search(key):
+        return f"{key}_{uuid4().hex[:6]}", when
+    if kind is None:
+        # Legacy callers update a known key without an analysis classification.
+        return key, when
+
+    matches = []
+    for row in rows:
+        old = row["event_at"]
+        if when and old:
+            if when[:10] != old[:10]:
+                continue
+            if len(when) > 10 and len(old) > 10 and when != old:
+                continue
+        if place and row["place"] and place != row["place"]:
+            continue
+        matches.append(row)
+    if len(matches) == 1:
+        row = matches[0]
+        old = row["event_at"]
+        # A date-only reminder must not erase an already known time.
+        return row["fact_key"], old if old and when == old[:10] else when
+    if matches or kind == "confirmation":
+        return None
+    return f"{key}_{uuid4().hex[:6]}", when
+
+
 def upsert_memory_facts(
     session_id: str,
     facts: list[dict],
@@ -499,6 +587,7 @@ def upsert_memory_facts(
             fact_key = (fact.get("fact_key") or "").strip()
             content = (fact.get("content") or "").strip()
             status = (fact.get("status") or "미확인").strip() or "미확인"
+            evidence_kind = fact.get("evidence_kind")
             place = _normalize_optional_text(fact.get("place"))
             try:
                 event_at = normalize_event_at(fact.get("event_at"))
@@ -506,6 +595,11 @@ def upsert_memory_facts(
                 event_at = None
             if not category or not fact_key or not content:
                 continue
+            if category == "schedule" and evidence_kind != "correction":
+                target = _schedule_target(conn, fact_key, event_at, place, evidence_kind)
+                if target is None:
+                    continue
+                fact_key, event_at = target
             fact_id = str(uuid4())
             conn.execute(
                 """
@@ -757,6 +851,12 @@ def list_upcoming_today_routines(now: datetime, db_path: Path | None = None) -> 
         and not item["completed_today"]
         and _is_time_slot_upcoming(item["time_of_day"], now.hour)
     ]
+
+
+def list_tomorrow_routines(now: datetime, db_path: Path | None = None) -> list[dict]:
+    tomorrow = now.date() + timedelta(days=1)
+    routines = list_routines(today_str=tomorrow.isoformat(), enabled_only=True, db_path=db_path)
+    return [item for item in routines if tomorrow.weekday() in item["weekdays"]]
 
 
 def list_completed_today_routines(now: datetime, db_path: Path | None = None) -> list[dict]:
