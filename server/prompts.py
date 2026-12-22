@@ -221,6 +221,7 @@ def build_live_system_instruction(
     current_weather: str | None = None,
     due_routines: list[dict] | None = None,
     upcoming_routines: list[dict] | None = None,
+    tomorrow_routines: list[dict] | None = None,
 ) -> str:
     prompt = LIVE_COMPANION_SYSTEM_PROMPT
     if current_time is not None:
@@ -320,6 +321,16 @@ def build_live_system_instruction(
             f"{base}\n\n"
             f"[오늘 이따가 예정된 루틴]\n오늘 아직 시간대가 되지 않은 예정 루틴입니다.\n{upcoming_lines}\n"
             f"{upcoming_guide}"
+        )
+    if tomorrow_routines:
+        tomorrow_lines = "\n".join(
+            f"{index}. [{routine.get('time_of_day', '언제나')}] {routine['title']}"
+            for index, routine in enumerate(tomorrow_routines, start=1)
+        )
+        base = (
+            f"{base}\n\n"
+            f"[내일 예정된 루틴]\n내일 요일에 예정된 보호자 설정 루틴입니다.\n{tomorrow_lines}\n"
+            "오늘 해야 할 일처럼 재촉하거나 첫 인사에서 먼저 꺼내지 말고, 어르신이 내일 일정·할 일을 물으실 때 함께 안내하세요."
         )
     if family_notes:
         note_lines = "\n".join(

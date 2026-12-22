@@ -1,5 +1,5 @@
 from contextlib import closing
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import os
 from pathlib import Path
 import re
@@ -773,6 +773,12 @@ def list_upcoming_today_routines(now: datetime, db_path: Path | None = None) -> 
         and not item["completed_today"]
         and _is_time_slot_upcoming(item["time_of_day"], now.hour)
     ]
+
+
+def list_tomorrow_routines(now: datetime, db_path: Path | None = None) -> list[dict]:
+    tomorrow = now.date() + timedelta(days=1)
+    routines = list_routines(today_str=tomorrow.isoformat(), enabled_only=True, db_path=db_path)
+    return [item for item in routines if tomorrow.weekday() in item["weekdays"]]
 
 
 def list_completed_today_routines(now: datetime, db_path: Path | None = None) -> list[dict]:

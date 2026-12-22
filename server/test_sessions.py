@@ -12,6 +12,22 @@ import prompts
 import storage
 
 
+def test_list_tomorrow_routines_selects_active_next_weekday(tmp_path):
+    db = tmp_path / "test.db"
+    sunday = datetime(2026, 12, 20, 21)
+    monday = storage.create_routine("월요일 스트레칭", "아침", weekdays=[0], db_path=db)
+    recurring = storage.create_routine("산책", "저녁", weekdays=[6, 0], db_path=db)
+    storage.create_routine("일요일 독서", weekdays=[6], db_path=db)
+    storage.create_routine("중단한 월요일 루틴", weekdays=[0], enabled=False, db_path=db)
+    storage.mark_routines_completed([recurring["routine_id"]], "2026-12-20", db_path=db)
+
+    tomorrow = storage.list_tomorrow_routines(sunday, db_path=db)
+
+    assert [item["routine_id"] for item in tomorrow] == [monday["routine_id"], recurring["routine_id"]]
+    assert tomorrow[1]["last_completed_date"] == "2026-12-20"
+    assert tomorrow[1]["completed_today"] is False
+
+
 def test_create_session_persists_to_sqlite(tmp_path, monkeypatch):
     db_file = tmp_path / "test.db"
     monkeypatch.setenv("SSUDAM_DB_PATH", str(db_file))
@@ -1614,3 +1630,52 @@ def test_excluded_memory_does_not_take_one_of_five_slots(tmp_path):
     memories = storage.get_recent_session_memories(db_path=db)
     assert {item["summary"] for item in memories} == {"0", "1", "2", "3", "4"}
     assert storage.get_session(sid, db)["summary"] == "5"
+
+
+def test_live_token_injects_tomorrow_routines_separately(tmp_path, monkeypatch):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
+    client = TestClient(main.app)
+
+    storage.create_routine("저녁 산책", "저녁", weekdays=[3])
+    storage.create_routine("금요 스트레칭", "언제나", weekdays=[4])
+    storage.create_routine("비활성 루틴", "아침", weekdays=[4], enabled=False)
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 17, 14, 0)
+
+    captured = {}
+
+    class FakeAuthTokens:
+        def create(self, config):
+            captured["config"] = config
+            return SimpleNamespace(name="auth_tokens/fake-token")
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.auth_tokens = FakeAuthTokens()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(main, "datetime", FrozenDateTime)
+    monkeypatch.setattr(main.genai, "Client", FakeClient)
+    monkeypatch.setattr(main, "_get_current_weather_summary", lambda *args, **kwargs: None)
+
+    res = client.post("/v1/live-tokens")
+    assert res.status_code == 200
+    instruction = captured["config"].live_connect_constraints.config.system_instruction
+
+    assert "[오늘 이따가 예정된 루틴]" in instruction
+    assert "[내일 예정된 루틴]" in instruction
+    assert "비활성 루틴" not in instruction
+
+    upcoming_section, tomorrow_section = instruction.split("[내일 예정된 루틴]", maxsplit=1)
+    assert "저녁 산책" in upcoming_section
+    assert "금요 스트레칭" not in upcoming_section
+    assert "금요 스트레칭" in tomorrow_section
