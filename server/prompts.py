@@ -49,11 +49,10 @@ SESSION_ANALYSIS_SYSTEM_PROMPT = (
     f"{SESSION_SUMMARY_SYSTEM_PROMPT}\n\n"
     "또한 대화에서 실제로 언급된 식사(meal), 복약(medication), 중요 일정·예약(schedule), 고정 선호(preference)만 facts 배열로 추출하세요. "
     "이미 수행한 진술만 status를 '완료'로, 앞으로 할 계획·예약은 '예정'으로, 불확실하거나 기억나지 않는 진술은 '미확인'으로 구분하세요. "
-    "일정(schedule)은 어르신이 직접 진술하거나 구체적인 내용을 확인한 경우에만 추출하세요. "
-    "일정마다 그 근거가 되는 어르신의 발화 한 턴을 user_evidence에 원문 그대로 넣으세요. "
-    "말벗만 말한 내용, 일정이 있는지 묻는 질문, 대상이 불분명한 짧은 맞장구는 일정으로 추출하지 마세요. "
+    "일정(schedule)은 어르신이 직접 진술·확인·정정한 경우에만 추출하고, 각 일정마다 근거 턴 번호(evidence_turn)와 의도 유형(evidence_kind)을 함께 채우세요. "
+    "말벗만 말한 내용, 질문(question), 불확실(uncertain), 대상이 불분명한 짧은 맞장구는 확정 일정으로 추출하지 마세요. "
     "어르신이 직접 확인하지 않은 일정은 summary(요약)에도 적지 마세요. "
-    "같은 주제는 정정 시 최신값으로 덮어쓸 수 있도록 일관된 짧은 fact_key를 사용하세요. "
+    "같은 주제는 정정 시 최신값으로 덮어쓸 수 있도록 구체적인 주제명 fact_key(예: 한양병원_방문, 종이접기_모임)를 사용하고, today·tomorrow·오늘·내일 같은 상대 날짜 표현은 fact_key에 쓰지 마세요. "
     "일정·식사·복약 등에서 구체적인 날짜나 시간이 언급되면 기준 날짜와 요일을 바탕으로 상대 표현(오늘·내일·모레·다음 주 등)을 계산해 event_at(YYYY-MM-DDTHH:MM 또는 날짜만 알면 YYYY-MM-DD)에 기록하고, 구체적인 장소가 언급되면 place에 기록하세요. 대화에 없는 날짜·시간·장소는 추측하지 말고 null로 두세요. "
     "요약(summary)과 facts의 content를 작성할 때는 기준 날짜를 바탕으로 '오늘·내일·모레' 같은 상대 시간 표현 대신 '12월 17일', '12월 18일 오후 3시'처럼 절대 날짜로 바꿔 기록하세요. "
     "오늘 미완료 루틴 목록이 함께 제공된 경우, 대화에서 어르신이 해당 루틴을 오늘 이미 마쳤다고 분명히 확인한 항목만 그 ID를 completed_routine_ids에 포함하세요. "
@@ -71,9 +70,18 @@ FACT_CATEGORY_LABELS = {
 
 class ExtractedFact(BaseModel):
     category: Literal["meal", "medication", "schedule", "preference"]
-    fact_key: str = Field(description="같은 주제를 덮어쓰기 위한 짧은 식별 키")
+    fact_key: str = Field(description="구체적 주제 식별 키 (today/tomorrow/오늘/내일 등 상대 날짜 표현 금지)")
     content: str = Field(description="한국어 한 줄 사실 내용")
     user_evidence: str | None = Field(default=None, description="일정의 근거가 되는 어르신 발화 한 턴의 원문")
+    evidence_turn: int | None = Field(default=None, description="근거가 되는 어르신 발화 턴 번호 (0번 첫인사 제외)")
+    evidence_kind: Literal[
+        "statement",
+        "confirmation",
+        "question",
+        "correction",
+        "cancellation",
+        "uncertain",
+    ] | None = Field(default=None, description="근거 발화의 의도 분류")
     status: Literal["완료", "예정", "미확인"] = Field(description="완료/예정/미확인 구분")
     event_at: str | None = Field(
         default=None,

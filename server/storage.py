@@ -501,6 +501,11 @@ def mark_family_notes_delivered_before(
     return cursor.rowcount
 
 
+_RELATIVE_SCHEDULE_KEY_RE = re.compile(
+    r"(today|tomorrow|yesterday|오늘|내일|모레|어제)", re.IGNORECASE
+)
+
+
 def upsert_memory_facts(
     session_id: str,
     facts: list[dict],
@@ -515,6 +520,7 @@ def upsert_memory_facts(
             fact_key = (fact.get("fact_key") or "").strip()
             content = (fact.get("content") or "").strip()
             status = (fact.get("status") or "미확인").strip() or "미확인"
+            evidence_kind = fact.get("evidence_kind")
             place = _normalize_optional_text(fact.get("place"))
             try:
                 event_at = normalize_event_at(fact.get("event_at"))
@@ -522,6 +528,16 @@ def upsert_memory_facts(
                 event_at = None
             if not category or not fact_key or not content:
                 continue
+            if category == "schedule" and evidence_kind != "correction":
+                existing = conn.execute(
+                    "SELECT 1 FROM memory_facts WHERE category = ? AND fact_key = ?",
+                    (category, fact_key),
+                ).fetchone()
+                if existing is not None and (
+                    evidence_kind == "statement"
+                    or _RELATIVE_SCHEDULE_KEY_RE.search(fact_key) is not None
+                ):
+                    fact_key = f"{fact_key}_{uuid4().hex[:6]}"
             fact_id = str(uuid4())
             conn.execute(
                 """

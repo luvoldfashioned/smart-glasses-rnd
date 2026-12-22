@@ -1039,7 +1039,7 @@ def test_memory_fact_event_at_place_extraction_patch_and_live_token(tmp_path, mo
         '{"summary":"내일 오후 3시 한양병원 방문 예정.",'
         '"facts":[{"category":"schedule","fact_key":"한양병원_방문","content":"한양병원 방문",'
         '"status":"예정","event_at":"2026-12-17T15:00","place":"한양병원",'
-        '"user_evidence":"내일 오후 3시에 한양병원 가야 해"},'
+        '"user_evidence":"내일 오후 3시에 한양병원 가야 해","evidence_turn":1,"evidence_kind":"statement"},'
         '{"category":"schedule","fact_key":"종이접기","content":"종이접기 모임",'
         '"status":"예정","user_evidence":"내일 종이접기 모임이 있으시군요."},'
         '{"category":"schedule","fact_key":"산책","content":"저녁 산책 예정","status":"예정"}]}'
@@ -1772,3 +1772,153 @@ def test_fallback_summary_never_uses_assistant_only_text(tmp_path, monkeypatch):
     assert storage.get_recent_session_memories() == []
     saved = client.get(f"/v1/sessions/{session_id}").json()
     assert len(saved["turns"]) == 2
+
+
+def test_question_and_invalid_turn_schedule_candidates_are_blocked(tmp_path, monkeypatch):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
+    client = TestClient(main.app)
+
+    sid_blocked = client.post("/v1/sessions").json()["session_id"]
+    client.put(
+        f"/v1/sessions/{sid_blocked}/turns/0",
+        json={"user_text": "", "assistant_text": "안녕하세요 어르신."},
+    )
+    client.put(
+        f"/v1/sessions/{sid_blocked}/turns/1",
+        json={"user_text": "내일 뭐 하기로 했어?", "assistant_text": "내일 도예 모임이 있어요."},
+    )
+    client.put(
+        f"/v1/sessions/{sid_blocked}/turns/2",
+        json={"user_text": "병원에 갈까 생각 중이야.", "assistant_text": "천천히 정하셔도 돼요."},
+    )
+
+    blocked_json = (
+        '{"summary":"내일 도예 모임 예정.",'
+        '"facts":['
+        '{"category":"schedule","fact_key":"도예_모임","content":"도예 모임","status":"예정",'
+        '"user_evidence":"내일 뭐 하기로 했어?","evidence_turn":1,"evidence_kind":"question"},'
+        '{"category":"schedule","fact_key":"첫인사_오류","content":"첫인사 일정","status":"예정",'
+        '"user_evidence":"안녕하세요 어르신.","evidence_turn":0,"evidence_kind":"statement"},'
+        '{"category":"schedule","fact_key":"없는턴","content":"없는턴 일정","status":"예정",'
+        '"user_evidence":"내일 뭐 하기로 했어?","evidence_turn":99,"evidence_kind":"statement"},'
+        '{"category":"schedule","fact_key":"병원_불확실","content":"병원 방문","status":"예정",'
+        '"user_evidence":"병원에 갈까 생각 중이야.","evidence_turn":2,"evidence_kind":"uncertain"}'
+        ']}'
+    )
+
+    sid_ok = client.post("/v1/sessions").json()["session_id"]
+    client.put(
+        f"/v1/sessions/{sid_ok}/turns/1",
+        json={"user_text": "내일 오후 2시에 치과 가야 해.", "assistant_text": "네, 기억해 둘게요."},
+    )
+    ok_json = (
+        '{"summary":"12월 23일 오후 2시 치과 방문 예정.",'
+        '"facts":[{"category":"schedule","fact_key":"치과_방문","content":"12월 23일 치과 방문",'
+        '"status":"예정","event_at":"2026-12-23T14:00",'
+        '"user_evidence":"내일 오후 2시에 치과 가야 해.","evidence_turn":1,"evidence_kind":"statement"}]}'
+    )
+
+    responses = iter([blocked_json, ok_json])
+
+    class FakeModels:
+        def generate_content(self, **kwargs):
+            return SimpleNamespace(text=next(responses))
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.models = FakeModels()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(main.genai, "Client", FakeClient)
+
+    res_blocked = client.post(f"/v1/sessions/{sid_blocked}/complete").json()
+    assert res_blocked["facts"] == []
+    assert storage.get_recent_session_memories() == []
+
+    res_ok = client.post(f"/v1/sessions/{sid_ok}/complete").json()
+    assert len(res_ok["facts"]) == 1
+    assert res_ok["facts"][0]["fact_key"] == "치과_방문"
+    assert len(storage.get_recent_session_memories()) == 1
+
+
+def test_schedule_key_collision_does_not_overwrite_or_leak_place(tmp_path, monkeypatch):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
+    client = TestClient(main.app)
+
+    s1 = client.post("/v1/sessions").json()["session_id"]
+    storage.upsert_memory_facts(
+        s1,
+        [
+            {
+                "category": "schedule",
+                "fact_key": "tomorrow_outing",
+                "content": "치과 진료",
+                "status": "예정",
+                "event_at": "2026-12-23T10:00",
+                "place": "서울",
+            }
+        ],
+    )
+
+    s2 = client.post("/v1/sessions").json()["session_id"]
+    client.put(
+        f"/v1/sessions/{s2}/turns/1",
+        json={"user_text": "모레 도서관 가야 해.", "assistant_text": "네, 기억해 둘게요."},
+    )
+    new_schedule_json = (
+        '{"summary":"12월 24일 도서관 방문 예정.",'
+        '"facts":[{"category":"schedule","fact_key":"tomorrow_outing","content":"도서관 방문",'
+        '"status":"예정","event_at":"2026-12-24","place":null,'
+        '"evidence_turn":1,"evidence_kind":"statement"}]}'
+    )
+
+    s3 = client.post("/v1/sessions").json()["session_id"]
+    client.put(
+        f"/v1/sessions/{s3}/turns/1",
+        json={"user_text": "치과 진료 오후 3시로 바꿨어.", "assistant_text": "네, 바뀐 시간 기억할게요."},
+    )
+    correction_json = (
+        '{"summary":"치과 진료를 오후 3시로 변경.",'
+        '"facts":[{"category":"schedule","fact_key":"tomorrow_outing","content":"치과 진료 오후 3시",'
+        '"status":"예정","event_at":"2026-12-23T15:00","place":null,'
+        '"evidence_turn":1,"evidence_kind":"correction"}]}'
+    )
+
+    responses = iter([new_schedule_json, correction_json])
+
+    class FakeModels:
+        def generate_content(self, **kwargs):
+            return SimpleNamespace(text=next(responses))
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.models = FakeModels()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(main.genai, "Client", FakeClient)
+
+    client.post(f"/v1/sessions/{s2}/complete")
+    facts_after_new = client.get("/v1/memory-facts").json()["facts"]
+    assert len(facts_after_new) == 2
+    by_content = {f["content"]: f for f in facts_after_new}
+    assert by_content["치과 진료"]["place"] == "서울"
+    assert by_content["도서관 방문"]["place"] is None
+
+    client.post(f"/v1/sessions/{s3}/complete")
+    facts_after_fix = client.get("/v1/memory-facts").json()["facts"]
+    assert len(facts_after_fix) == 2
+    by_content_fix = {f["content"]: f for f in facts_after_fix}
+    assert by_content_fix["치과 진료 오후 3시"]["place"] == "서울"
+    assert by_content_fix["도서관 방문"]["place"] is None

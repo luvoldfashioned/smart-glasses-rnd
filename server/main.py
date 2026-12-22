@@ -213,6 +213,19 @@ class RoutineUpdateRequest(BaseModel):
     completed_today: bool | None = None
 
 
+_ALLOWED_SCHEDULE_EVIDENCE_KINDS = {"statement", "confirmation", "correction"}
+
+
+def _is_valid_schedule_evidence(fact, turns_by_no: dict[int, str]) -> bool:
+    turn_no = fact.evidence_turn
+    if not isinstance(turn_no, int) or turn_no <= 0:
+        return False
+    turn_user_text = turns_by_no.get(turn_no, "")
+    if not turn_user_text:
+        return False
+    return fact.evidence_kind in _ALLOWED_SCHEDULE_EVIDENCE_KINDS
+
+
 def _fallback_summary(turns: list[dict]) -> str:
     for turn in reversed(turns):
         if turn.get("turn_no", 0) <= 0:
@@ -281,20 +294,23 @@ def _analyze_turns(
                 )
             parsed = SessionAnalysis.model_validate_json(result.text or "")
             summary = parsed.summary.strip() or _fallback_summary(turns)
-            user_lines = {
-                line for t in turns
-                if t["turn_no"] > 0 and (line := (t.get("user_text") or "").strip())
+            turns_by_no = {
+                t["turn_no"]: (t.get("user_text") or "").strip()
+                for t in turns
+                if isinstance(t.get("turn_no"), int)
             }
             facts = []
             has_rejected_schedule = False
             for fact in parsed.facts:
-                has_evidence = bool(
-                    fact.user_evidence and fact.user_evidence.strip() in user_lines
-                )
-                if fact.category == "schedule" and not has_evidence:
+                if fact.category == "schedule" and not _is_valid_schedule_evidence(
+                    fact, turns_by_no
+                ):
                     has_rejected_schedule = True
                     continue
-                facts.append(fact.model_dump(exclude={"user_evidence"}))
+                fact_dict = fact.model_dump(
+                    exclude={"user_evidence", "evidence_turn"}
+                )
+                facts.append(fact_dict)
             return (
                 summary,
                 facts,
