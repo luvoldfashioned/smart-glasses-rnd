@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 import logging
 import os
 import time
@@ -226,6 +226,28 @@ def _is_valid_schedule_evidence(fact, turns_by_no: dict[int, str]) -> bool:
     return fact.evidence_kind in _ALLOWED_SCHEDULE_EVIDENCE_KINDS
 
 
+def _is_duplicate_active_routine_schedule(
+    fact, active_routines_by_id: dict[str, dict]
+) -> bool:
+    if fact.category != "schedule" or fact.routine_relation != "routine_mention":
+        return False
+    routine_id = (fact.related_routine_id or "").strip()
+    routine = active_routines_by_id.get(routine_id)
+    if routine is None:
+        return False
+    if (fact.place or "").strip():
+        return False
+    raw_event = (fact.event_at or "").strip()
+    if len(raw_event) >= 10:
+        try:
+            event_weekday = date.fromisoformat(raw_event[:10]).weekday()
+            if event_weekday not in routine.get("weekdays", []):
+                return False
+        except ValueError:
+            pass
+    return True
+
+
 def _fallback_summary(turns: list[dict]) -> str:
     for turn in reversed(turns):
         if turn.get("turn_no", 0) <= 0:
@@ -240,6 +262,7 @@ def _analyze_turns(
     turns: list[dict],
     existing_keys: list[str] | None = None,
     pending_routines: list[dict] | None = None,
+    active_routines: list[dict] | None = None,
     injected_notes: list[dict] | None = None,
 ) -> tuple[str, list[dict], list[str], list[str] | None, bool]:
     if not turns:
@@ -260,6 +283,16 @@ def _analyze_turns(
             f"- {r['routine_id']}: {r['title']} ({r['time_of_day']})"
             for r in pending_routines
         )
+    if active_routines:
+        context_lines.append(
+            "등록된 활성 루틴 전체 목록(일반 일정 중복 추출 방지 참고용, 완료 후보와 별개):"
+        )
+        for r in active_routines:
+            days = ",".join(WEEKDAY_LABELS_KO[d] for d in r.get("weekdays", []) if 0 <= d <= 6)
+            done_label = "오늘 완료" if r.get("completed_today") else "오늘 미완료"
+            context_lines.append(
+                f"- {r['routine_id']}: {r['title']} (요일={days}, 시간대={r['time_of_day']}, {done_label})"
+            )
     if injected_notes:
         context_lines.append(
             "이번 대화에 주입된 미전달 가족 메모 목록(말벗이 실제로 전달한 항목의 id만 delivered_note_ids에 포함):"
@@ -299,16 +332,26 @@ def _analyze_turns(
                 for t in turns
                 if isinstance(t.get("turn_no"), int)
             }
+            active_routines_by_id = {
+                r["routine_id"]: r for r in (active_routines or [])
+            }
             facts = []
             has_rejected_schedule = False
             for fact in parsed.facts:
+                if _is_duplicate_active_routine_schedule(fact, active_routines_by_id):
+                    continue
                 if fact.category == "schedule" and not _is_valid_schedule_evidence(
                     fact, turns_by_no
                 ):
                     has_rejected_schedule = True
                     continue
                 fact_dict = fact.model_dump(
-                    exclude={"user_evidence", "evidence_turn"}
+                    exclude={
+                        "user_evidence",
+                        "evidence_turn",
+                        "related_routine_id",
+                        "routine_relation",
+                    }
                 )
                 facts.append(fact_dict)
             return (
@@ -432,6 +475,9 @@ def complete_session(session_id: str, request: CompleteSessionRequest | None = N
         existing_keys = [fact["fact_key"] for fact in storage.list_memory_facts(limit=20)]
         pending_routines = storage.list_today_pending_routines(now.date())
         pending_routine_ids = {r["routine_id"] for r in pending_routines}
+        active_routines = storage.list_routines(
+            today_str=now.strftime("%Y-%m-%d"), enabled_only=True
+        )
         injected_notes = (
             storage.list_pending_family_notes_by_ids(request.delivered_note_ids)
             if request is not None and request.delivered_note_ids is not None
@@ -447,6 +493,7 @@ def complete_session(session_id: str, request: CompleteSessionRequest | None = N
             session["turns"],
             existing_keys=existing_keys,
             pending_routines=pending_routines,
+            active_routines=active_routines,
             injected_notes=injected_notes,
         )
     result = storage.complete_session(session_id, summary)

@@ -1922,3 +1922,72 @@ def test_schedule_key_collision_does_not_overwrite_or_leak_place(tmp_path, monke
     by_content_fix = {f["content"]: f for f in facts_after_fix}
     assert by_content_fix["치과 진료 오후 3시"]["place"] == "서울"
     assert by_content_fix["도서관 방문"]["place"] is None
+
+
+def test_active_routine_mention_blocked_but_special_event_and_completion_preserved(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
+    client = TestClient(main.app)
+
+    tue = storage.create_routine("화요 독서", "언제나", weekdays=[1])
+    wed = storage.create_routine("수요 스트레칭", "언제나", weekdays=[2])
+    storage.create_routine("중단된 산책", "저녁", weekdays=[2], enabled=False)
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 22, 14, 0)
+
+    sid = client.post("/v1/sessions").json()["session_id"]
+    client.put(
+        f"/v1/sessions/{sid}/turns/1",
+        json={"user_text": "내일은 수요 스트레칭 하는 날이지.", "assistant_text": "네, 내일 예정되어 있어요."},
+    )
+    client.put(
+        f"/v1/sessions/{sid}/turns/2",
+        json={"user_text": "목요일엔 친구랑 스트레칭하고 내일 남산 공원에서도 스트레칭할 거야.", "assistant_text": "네, 기억해 둘게요."},
+    )
+
+    captured = {}
+    fake_json = (
+        '{"summary":"내일 수요 스트레칭을 확인하고 목요일 친구와의 스트레칭 및 남산 공원 일정을 이야기함.",'
+        '"facts":['
+        f'{{"category":"schedule","fact_key":"수요_스트레칭","content":"수요 스트레칭 예정","status":"예정","event_at":"2026-12-23","place":null,"evidence_turn":1,"evidence_kind":"statement","related_routine_id":"{wed["routine_id"]}","routine_relation":"routine_mention"}},'
+        f'{{"category":"schedule","fact_key":"목요_친구_스트레칭","content":"목요일 친구와 스트레칭","status":"예정","event_at":"2026-12-24","place":null,"evidence_turn":2,"evidence_kind":"statement","related_routine_id":"{wed["routine_id"]}","routine_relation":"routine_mention"}},'
+        f'{{"category":"schedule","fact_key":"남산_스트레칭","content":"남산 공원 스트레칭","status":"예정","event_at":"2026-12-23","place":"남산 공원","evidence_turn":2,"evidence_kind":"statement","related_routine_id":"{wed["routine_id"]}","routine_relation":"routine_mention"}}'
+        '],'
+        f'"completed_routine_ids":["{wed["routine_id"]}"]}}'
+    )
+
+    class FakeModels:
+        def generate_content(self, **kwargs):
+            captured["contents"] = kwargs["contents"]
+            return SimpleNamespace(text=fake_json)
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.models = FakeModels()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(main, "datetime", FrozenDateTime)
+    monkeypatch.setattr(main.genai, "Client", FakeClient)
+
+    completed = client.post(f"/v1/sessions/{sid}/complete").json()
+    assert wed["routine_id"] in captured["contents"]
+    assert tue["routine_id"] in captured["contents"]
+    assert "중단된 산책" not in captured["contents"]
+
+    saved_keys = {f["fact_key"] for f in completed["facts"]}
+    assert "수요_스트레칭" not in saved_keys
+    assert saved_keys == {"목요_친구_스트레칭", "남산_스트레칭"}
+
+    routines_after = {r["routine_id"]: r for r in storage.list_routines(today_str="2026-12-22")}
+    assert routines_after[wed["routine_id"]]["completed_today"] is False
+    assert len(storage.get_recent_session_memories()) == 1

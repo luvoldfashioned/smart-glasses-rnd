@@ -56,8 +56,8 @@ SESSION_ANALYSIS_SYSTEM_PROMPT = (
     "일정·식사·복약 등에서 구체적인 날짜나 시간이 언급되면 기준 날짜와 요일을 바탕으로 상대 표현(오늘·내일·모레·다음 주 등)을 계산해 event_at(YYYY-MM-DDTHH:MM 또는 날짜만 알면 YYYY-MM-DD)에 기록하고, 구체적인 장소가 언급되면 place에 기록하세요. 대화에 없는 날짜·시간·장소는 추측하지 말고 null로 두세요. "
     "요약(summary)과 facts의 content를 작성할 때는 기준 날짜를 바탕으로 '오늘·내일·모레' 같은 상대 시간 표현 대신 '12월 17일', '12월 18일 오후 3시'처럼 절대 날짜로 바꿔 기록하세요. "
     "오늘 미완료 루틴 목록이 함께 제공된 경우, 대화에서 어르신이 해당 루틴을 오늘 이미 마쳤다고 분명히 확인한 항목만 그 ID를 completed_routine_ids에 포함하세요. "
-    "이번 대화에 주입된 미전달 가족 메모 목록이 함께 제공된 경우, 말벗 발화에서 어르신께 핵심 내용을 실제로 전달한 메모의 ID만 delivered_note_ids에 포함하세요. 프롬프트에 넣었더라도 말벗이 대화 중 언급하지 않은 메모는 포함하지 마세요. "
-    "대화에 없는 사실이나 추측은 절대 추출하지 마세요."
+    "등록된 활성 루틴 목록이 함께 제공된 경우, 기존 루틴의 단순 확인·언급은 related_routine_id와 routine_relation='routine_mention'으로 표시하고 일반 일정으로 중복 추출하지 마세요. 요일·장소·동행이 다른 별도 약속이나 취소·변경은 routine_relation='routine_exception' 또는 'none'으로 구분하세요. "
+    "이번 대화에 주입된 미전달 가족 메모 목록이 함께 제공된 경우, 말벗 발화에서 어르신께 핵심 내용을 실제로 전달한 메모의 ID만 delivered_note_ids에 포함하세요. 프롬프트에 넣었더라도 말벗이 대화 중 언급하지 않은 메모는 포함하지 마세요."
 )
 
 FACT_CATEGORY_LABELS = {
@@ -90,6 +90,14 @@ class ExtractedFact(BaseModel):
     place: str | None = Field(
         default=None,
         description="어르신이 말한 구체적 장소. 없으면 null",
+    )
+    related_routine_id: str | None = Field(
+        default=None,
+        description="관련 있는 등록 활성 루틴 ID. 없으면 null",
+    )
+    routine_relation: Literal["none", "routine_mention", "routine_exception"] | None = Field(
+        default=None,
+        description="등록 루틴과의 관계 (none=무관, routine_mention=단순 확인·언급, routine_exception=취소·변경·별도 약속)",
     )
 
 
