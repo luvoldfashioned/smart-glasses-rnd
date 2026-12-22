@@ -189,6 +189,7 @@ class CompleteSessionRequest(BaseModel):
 class FamilyNoteCreateRequest(BaseModel):
     content: str
     author: str = "가족"
+    is_priority: bool = False
 
 
 class MemoryFactUpdateRequest(BaseModel):
@@ -248,6 +249,20 @@ def _is_duplicate_active_routine_schedule(
     return True
 
 
+def _is_duplicate_family_note_schedule(
+    fact, note_alias_to_id: dict[str, str]
+) -> bool:
+    if fact.category != "schedule" or fact.note_relation != "note_acknowledgement":
+        return False
+    raw_note_id = (fact.related_note_id or "").strip()
+    if not raw_note_id:
+        return False
+    return (
+        raw_note_id in note_alias_to_id
+        or raw_note_id in note_alias_to_id.values()
+    )
+
+
 def _fallback_summary(turns: list[dict]) -> str:
     for turn in reversed(turns):
         if turn.get("turn_no", 0) <= 0:
@@ -293,14 +308,15 @@ def _analyze_turns(
             context_lines.append(
                 f"- {r['routine_id']}: {r['title']} (요일={days}, 시간대={r['time_of_day']}, {done_label})"
             )
+    note_alias_to_id: dict[str, str] = {}
     if injected_notes:
         context_lines.append(
-            "이번 대화에 주입된 미전달 가족 메모 목록(말벗이 실제로 전달한 항목의 id만 delivered_note_ids에 포함):"
+            "이번 대화에 주입된 미전달 가족 메모 목록(첫인사 포함 말벗이 실제로 전한 항목의 ID만 delivered_note_ids에 포함):"
         )
-        context_lines.extend(
-            f"- {n['note_id']}: ({n['author']}) {n['content']}"
-            for n in injected_notes
-        )
+        for idx, note in enumerate(injected_notes, start=1):
+            alias = f"N{idx}"
+            note_alias_to_id[alias] = note["note_id"]
+            context_lines.append(f"- {alias}: ({note['author']}) {note['content']}")
     dialogue_text = "\n".join(
         context_lines
         + [
@@ -340,6 +356,8 @@ def _analyze_turns(
             for fact in parsed.facts:
                 if _is_duplicate_active_routine_schedule(fact, active_routines_by_id):
                     continue
+                if _is_duplicate_family_note_schedule(fact, note_alias_to_id):
+                    continue
                 if fact.category == "schedule" and not _is_valid_schedule_evidence(
                     fact, turns_by_no
                 ):
@@ -351,14 +369,21 @@ def _analyze_turns(
                         "evidence_turn",
                         "related_routine_id",
                         "routine_relation",
+                        "related_note_id",
+                        "note_relation",
                     }
                 )
                 facts.append(fact_dict)
+            resolved_delivered_note_ids = [
+                note_alias_to_id.get(raw_id.strip(), raw_id.strip())
+                for raw_id in parsed.delivered_note_ids
+                if isinstance(raw_id, str) and raw_id.strip()
+            ]
             return (
                 summary,
                 facts,
                 parsed.completed_routine_ids,
-                parsed.delivered_note_ids,
+                resolved_delivered_note_ids,
                 has_rejected_schedule,
             )
         except (errors.APIError, RequestError, ValueError) as exc:
@@ -555,7 +580,11 @@ def create_family_note(request: FamilyNoteCreateRequest):
     if not content:
         raise HTTPException(status_code=422, detail="content must not be empty.")
     author = request.author.strip() or "가족"
-    return storage.create_family_note(content=content, author=author)
+    return storage.create_family_note(
+        content=content,
+        author=author,
+        is_priority=request.is_priority,
+    )
 
 
 @app.get("/v1/family-notes")
@@ -748,8 +777,7 @@ def create_live_token(
         raise HTTPException(status_code=503, detail="GEMINI_API_KEY is not configured.")
 
     now = datetime.now()
-    pending_notes = storage.list_family_notes(
-        include_delivered=False,
+    pending_notes = storage.list_live_family_notes(
         limit=LIVE_TOKEN_FAMILY_NOTE_LIMIT,
     )
     memory_facts = [

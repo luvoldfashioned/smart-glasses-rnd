@@ -57,7 +57,7 @@ SESSION_ANALYSIS_SYSTEM_PROMPT = (
     "요약(summary)과 facts의 content를 작성할 때는 기준 날짜를 바탕으로 '오늘·내일·모레' 같은 상대 시간 표현 대신 '12월 17일', '12월 18일 오후 3시'처럼 절대 날짜로 바꿔 기록하세요. "
     "오늘 미완료 루틴 목록이 함께 제공된 경우, 대화에서 어르신이 해당 루틴을 오늘 이미 마쳤다고 분명히 확인한 항목만 그 ID를 completed_routine_ids에 포함하세요. "
     "등록된 활성 루틴 목록이 함께 제공된 경우, 기존 루틴의 단순 확인·언급은 related_routine_id와 routine_relation='routine_mention'으로 표시하고 일반 일정으로 중복 추출하지 마세요. 요일·장소·동행이 다른 별도 약속이나 취소·변경은 routine_relation='routine_exception' 또는 'none'으로 구분하세요. "
-    "이번 대화에 주입된 미전달 가족 메모 목록이 함께 제공된 경우, 말벗 발화에서 어르신께 핵심 내용을 실제로 전달한 메모의 ID만 delivered_note_ids에 포함하세요. 프롬프트에 넣었더라도 말벗이 대화 중 언급하지 않은 메모는 포함하지 마세요."
+    "이번 대화에 주입된 미전달 가족 메모 목록이 함께 제공된 경우, 첫인사(첫인사 - 말벗)를 포함한 말벗 발화에서 어르신께 핵심 내용을 실제로 전한 메모의 ID(예: N1)만 delivered_note_ids에 포함하세요. 호칭 변환(딸→따님, 아들→아드님)이나 간접화법으로 풀어 말한 경우도 전달로 보며, 말벗이 언급하지 않은 메모는 포함하지 마세요. 또한 주입된 가족 메모 소식을 어르신이 단순히 듣고 수락·감사만 한 발화는 일정(facts)으로 중복 추출하지 말고, 부득이하게 후보에 넣을 때는 related_note_id(예: N1)와 note_relation='note_acknowledgement'로 표시하세요. 어르신이 시간·장소를 바꾸거나 새 계획을 덧붙인 경우에만 note_relation='user_followup'으로 구분하세요."
 )
 
 FACT_CATEGORY_LABELS = {
@@ -98,6 +98,14 @@ class ExtractedFact(BaseModel):
     routine_relation: Literal["none", "routine_mention", "routine_exception"] | None = Field(
         default=None,
         description="등록 루틴과의 관계 (none=무관, routine_mention=단순 확인·언급, routine_exception=취소·변경·별도 약속)",
+    )
+    related_note_id: str | None = Field(
+        default=None,
+        description="관련 있는 주입 가족 메모 별칭(예: N1). 없으면 null",
+    )
+    note_relation: Literal["none", "note_acknowledgement", "user_followup"] | None = Field(
+        default=None,
+        description="주입 가족 메모와의 관계 (none=무관, note_acknowledgement=단순 수락·확인, user_followup=변경·새 후속 계획)",
     )
 
 
@@ -254,8 +262,9 @@ def _build_returning_greeting_guidance(
 
     priority_guide = (
         "첫 인사 한 문장에 여러 용건을 한꺼번에 몰아넣지 말고, "
-        "[가족이 남긴 메모]가 있으면 가장 먼저 전하고, 없을 때만 임박 일정·현재 루틴·직전 대화 화제 중 가장 적절한 1가지만 꺼내세요. "
-        "나머지 화제나 예정 루틴은 대화가 이어질 때 한 턴에 하나씩 자연스럽게 풀어내세요."
+        "[먼저 전할 가족 소식]이 있으면 첫인사에서 그 1건을 가장 먼저 전하고, "
+        "없을 때만 임박 일정·현재 루틴·[가족이 남긴 메모]·직전 대화 화제 중 가장 적절한 1가지만 꺼내세요. "
+        "나머지 소식이나 예정 루틴은 대화가 이어질 때 한 턴에 하나씩 자연스럽게 풀어내세요."
     )
     return f"[첫 인사 방향]\n{timing_tone}\n{priority_guide}"
 
@@ -393,16 +402,37 @@ def build_live_system_instruction(
             "오늘 해야 할 일처럼 재촉하거나 첫 인사에서 먼저 꺼내지 말고, 어르신이 내일 일정·할 일을 물으실 때 함께 안내하세요."
         )
     if family_notes:
-        note_lines = "\n".join(
-            f"{index}. ({_format_family_note_speaker(note.get('author'))}) {note['content']}"
-            for index, note in enumerate(family_notes, start=1)
+        priority_notes = [note for note in family_notes if note.get("is_priority")]
+        remaining_notes = (
+            priority_notes[1:]
+            + [note for note in family_notes if not note.get("is_priority")]
         )
-        base = (
-            f"{base}\n\n"
-            f"[가족이 남긴 메모]\n아직 어르신께 전달하지 않은 가족의 소식입니다.\n{note_lines}\n"
-            "'메모를 남기셨어요' 같은 딱딱한 표현 대신 작성자 호칭과 적힌 사실만 자연스러운 간접화법으로 전해 주세요. "
-            "이전 대화 기억이나 [중요 기억·일정]의 세부 정보(일시·장소·대상 등)를 가족이 말한 것처럼 합치거나, 메모에 없는 내용을 추측해 덧붙이지 마세요."
-        )
+        if priority_notes:
+            lead = priority_notes[0]
+            lead_line = f"1. ({_format_family_note_speaker(lead.get('author'))}) {lead['content']}"
+            base = (
+                f"{base}\n\n"
+                f"[먼저 전할 가족 소식]\n보호자가 가장 먼저 전해 달라고 표시한 소식 1건입니다.\n{lead_line}\n"
+                "첫 만남이든 재방문이든 첫인사에서 이 소식 1건을 가장 먼저 자연스러운 간접화법으로 전해 주세요. "
+                "'메모를 남기셨어요' 같은 딱딱한 표현은 피하고, 적힌 사실만 전하며 없는 내용을 추측해 덧붙이지 마세요."
+            )
+        if remaining_notes:
+            note_lines = "\n".join(
+                f"{index}. ({_format_family_note_speaker(note.get('author'))}) {note['content']}"
+                for index, note in enumerate(remaining_notes, start=1)
+            )
+            delivery_guide = (
+                "첫인사에 한꺼번에 몰아 말하지 말고, 대화가 이어질 때 자연스러운 틈에 하나씩 전해 주세요. "
+                if priority_notes
+                else ""
+            )
+            base = (
+                f"{base}\n\n"
+                f"[가족이 남긴 메모]\n아직 어르신께 전달하지 않은 가족의 소식입니다.\n{note_lines}\n"
+                f"{delivery_guide}"
+                "'메모를 남기셨어요' 같은 딱딱한 표현 대신 작성자 호칭과 적힌 사실만 자연스러운 간접화법으로 전해 주세요. "
+                "이전 대화 기억이나 [중요 기억·일정]의 세부 정보(일시·장소·대상 등)를 가족이 말한 것처럼 합치거나, 메모에 없는 내용을 추측해 덧붙이지 마세요."
+            )
     return base
 
 

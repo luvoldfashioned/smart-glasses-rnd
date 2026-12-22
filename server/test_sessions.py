@@ -1517,10 +1517,10 @@ def test_complete_session_marks_only_actually_spoken_injected_family_notes(tmp_p
     )
     assert completed.status_code == 200
     assert "절대 날짜" in prompts.SESSION_ANALYSIS_SYSTEM_PROMPT
-    assert n3["note_id"] in captured["contents"]
-    assert n2["note_id"] in captured["contents"]
-    assert n1["note_id"] in captured["contents"]
-    assert n0["note_id"] not in captured["contents"]
+    assert "- N1: (아들) 물 자주 드세요" in captured["contents"]
+    assert "- N2: (아들) 따뜻하게 입으세요" in captured["contents"]
+    assert "- N3: (아들) 저녁에 전화할게요" in captured["contents"]
+    assert "택배 문 앞에 뒀어요" not in captured["contents"]
 
     pending = client.get("/v1/family-notes").json()["notes"]
     assert {n["note_id"] for n in pending} == {n1["note_id"], n0["note_id"]}
@@ -2313,3 +2313,263 @@ def test_greeting_only_session_with_nonempty_summary_does_not_trigger_returning_
     )
     assert "그저께" in inst_b
     assert "금방 다시 오셨네요" not in inst_b
+
+
+def test_family_note_priority_migration_preserves_existing_rows(tmp_path):
+    db = tmp_path / "legacy_notes.db"
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            """
+            CREATE TABLE family_notes (
+                id TEXT PRIMARY KEY,
+                author TEXT NOT NULL DEFAULT '가족',
+                content TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                delivered_at TEXT
+            )
+            """
+        )
+        conn.execute(
+            "INSERT INTO family_notes (id, author, content, created_at, delivered_at) VALUES (?, ?, ?, ?, ?)",
+            ("legacy-1", "딸", "예전 메모입니다.", "2026-12-20T09:00:00+00:00", None),
+        )
+        conn.commit()
+
+    storage.init_db(db)
+    storage.init_db(db)
+    notes = storage.list_family_notes(include_delivered=True, db_path=db)
+    assert len(notes) == 1
+    assert notes[0]["note_id"] == "legacy-1"
+    assert notes[0]["content"] == "예전 메모입니다."
+    assert notes[0]["is_priority"] is False
+
+
+def test_priority_family_note_selected_before_limit_and_oldest_first(tmp_path, monkeypatch):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
+    client = TestClient(main.app)
+
+    p1 = client.post(
+        "/v1/family-notes",
+        json={"author": "딸", "content": "먼저 전할 첫 소식입니다.", "is_priority": True},
+    ).json()
+    time.sleep(0.01)
+    p2 = client.post(
+        "/v1/family-notes",
+        json={"author": "아들", "content": "먼저 전할 둘째 소식입니다.", "is_priority": True},
+    ).json()
+    time.sleep(0.01)
+    normals = []
+    for idx in range(4):
+        normals.append(
+            client.post(
+                "/v1/family-notes",
+                json={"author": "가족", "content": f"일반 메모 {idx}"},
+            ).json()
+        )
+        time.sleep(0.01)
+
+    assert p1["is_priority"] is True
+    assert normals[0]["is_priority"] is False
+
+    # 보호자 목록은 최신순 유지
+    caregiver_notes = client.get("/v1/family-notes?include_delivered=true").json()["notes"]
+    assert caregiver_notes[0]["note_id"] == normals[-1]["note_id"]
+    assert caregiver_notes[-1]["note_id"] == p1["note_id"]
+
+    captured = {}
+
+    class FakeAuthTokens:
+        def create(self, config):
+            captured["config"] = config
+            return SimpleNamespace(name="auth_tokens/priority-token")
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.auth_tokens = FakeAuthTokens()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(main.genai, "Client", FakeClient)
+    monkeypatch.setattr(main, "_get_current_weather_summary", lambda *args, **kwargs: None)
+
+    # Live 선택은 LIMIT 3 전에 우선 메모(오래된 순 p1 -> p2) + 최신 일반 1건 선택
+    res = client.post("/v1/live-tokens")
+    assert res.status_code == 200
+    injected_ids = res.json()["injected_note_ids"]
+    assert injected_ids == [p1["note_id"], p2["note_id"], normals[-1]["note_id"]]
+
+    instruction = captured["config"].live_connect_constraints.config.system_instruction
+    assert "[먼저 전할 가족 소식]" in instruction
+    lead_section, rest_section = instruction.split("[가족이 남긴 메모]", 1)
+    assert "(따님) 먼저 전할 첫 소식입니다." in lead_section
+    assert "먼저 전할 둘째 소식입니다." not in lead_section
+    assert "(아드님) 먼저 전할 둘째 소식입니다." in rest_section
+    assert f"(가족) 일반 메모 {len(normals) - 1}" in rest_section
+
+
+def test_priority_note_stays_pending_on_no_response_partial_delivery_and_resend(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    client = TestClient(main.app)
+
+    p1 = client.post(
+        "/v1/family-notes",
+        json={"author": "딸", "content": "약 챙겨 드세요.", "is_priority": True},
+    ).json()
+    time.sleep(0.01)
+    p2 = client.post(
+        "/v1/family-notes",
+        json={"author": "아들", "content": "주말에 들를게요.", "is_priority": True},
+    ).json()
+
+    # 1. 첫인사 직후 무응답 종료(turn_no=0만 존재) -> 둘 다 미전달 대기 유지
+    s_no_reply = client.post("/v1/sessions").json()["session_id"]
+    storage.upsert_turn(s_no_reply, 0, "", "안녕하세요 어르신, 따님께서 약 챙겨 드시라고 하셨어요.")
+    monkeypatch.setattr(
+        main,
+        "_analyze_turns",
+        lambda *args, **kwargs: ("", [], [], [p1["note_id"]], False),
+    )
+    client.post(
+        f"/v1/sessions/{s_no_reply}/complete",
+        json={"delivered_note_ids": [p1["note_id"], p2["note_id"]]},
+    )
+    pending_after_no_reply = [n["note_id"] for n in storage.list_family_notes(include_delivered=False)]
+    assert set(pending_after_no_reply) == {p1["note_id"], p2["note_id"]}
+
+    # 2. 정상 1턴 응답 + 말벗이 p1만 언급 -> p1만 전달 완료, p2는 대기 유지
+    s_one = client.post("/v1/sessions").json()["session_id"]
+    storage.upsert_turn(s_one, 0, "", "안녕하세요 어르신, 따님께서 약 챙겨 드시라고 하셨어요.")
+    storage.upsert_turn(s_one, 1, "고마워, 챙겨 먹을게.", "네 어르신.")
+    client.post(
+        f"/v1/sessions/{s_one}/complete",
+        json={"delivered_note_ids": [p1["note_id"], p2["note_id"]]},
+    )
+    pending_after_one = [n["note_id"] for n in storage.list_family_notes(include_delivered=False)]
+    assert pending_after_one == [p2["note_id"]]
+
+    # 3. 재전달 시 is_priority=True 유지 + delivered_at=None 복귀
+    resent = client.post(f"/v1/family-notes/{p1['note_id']}/resend")
+    assert resent.status_code == 200
+    assert resent.json()["is_priority"] is True
+    assert resent.json()["delivered_at"] is None
+
+
+def test_analyze_turns_maps_short_family_note_alias_back_to_uuid(tmp_path, monkeypatch):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
+    client = TestClient(main.app)
+
+    n1 = client.post(
+        "/v1/family-notes",
+        json={"author": "딸", "content": "오늘 저녁 여섯시에 전화드릴게요", "is_priority": True},
+    ).json()
+    n2 = client.post(
+        "/v1/family-notes",
+        json={"author": "아들", "content": "주말에 귤 사갈게요"},
+    ).json()
+
+    captured = {}
+
+    class FakeModels:
+        def generate_content(self, **kwargs):
+            captured["contents"] = kwargs["contents"]
+            return SimpleNamespace(
+                text='{"summary":"집에서 쉬셨음.","facts":[],"completed_routine_ids":[],"delivered_note_ids":["N1"]}'
+            )
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.models = FakeModels()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(main.genai, "Client", FakeClient)
+
+    sid = client.post("/v1/sessions").json()["session_id"]
+    storage.upsert_turn(
+        sid,
+        0,
+        "",
+        "안녕하세요, 어르신. 오늘 저녁 여섯 시에 따님께서 전화하신다는데, 하루 어떻게 보내셨어요?",
+    )
+    storage.upsert_turn(sid, 1, "집에서 쉬었어.", "편안히 쉬셨군요.")
+
+    res = client.post(
+        f"/v1/sessions/{sid}/complete",
+        json={"delivered_note_ids": [n1["note_id"], n2["note_id"]]},
+    )
+    assert res.status_code == 200
+    assert f"- N1: (딸) {n1['content']}" in captured["contents"]
+    assert f"- N2: (아들) {n2['content']}" in captured["contents"]
+    assert n1["note_id"] not in captured["contents"]
+
+    pending_ids = [n["note_id"] for n in storage.list_family_notes(include_delivered=False)]
+    assert pending_ids == [n2["note_id"]]
+
+
+def test_family_note_acknowledgement_is_not_duplicated_as_schedule_fact(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
+    client = TestClient(main.app)
+
+    n1 = client.post(
+        "/v1/family-notes",
+        json={"author": "딸", "content": "오늘 저녁 여섯시에 전화드릴게요", "is_priority": True},
+    ).json()
+
+    class FakeModels:
+        def generate_content(self, **kwargs):
+            return SimpleNamespace(
+                text=(
+                    '{"summary":"딸이 오늘 저녁 6시에 전화하기로 한 소식을 확인함.",'
+                    '"facts":['
+                    '{"category":"schedule","fact_key":"딸_전화_통화","content":"12월 22일 오후 6시 딸 전화","evidence_turn":1,"evidence_kind":"confirmation","status":"예정","event_at":"2026-12-22T18:00","related_note_id":"N1","note_relation":"note_acknowledgement"},'
+                    '{"category":"schedule","fact_key":"친구_만남","content":"12월 23일 친구 만남","evidence_turn":1,"evidence_kind":"statement","status":"예정","event_at":"2026-12-23","related_note_id":"N1","note_relation":"user_followup"}'
+                    '],'
+                    '"completed_routine_ids":[],"delivered_note_ids":["N1"]}'
+                )
+            )
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.models = FakeModels()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(main.genai, "Client", FakeClient)
+
+    sid = client.post("/v1/sessions").json()["session_id"]
+    storage.upsert_turn(
+        sid,
+        0,
+        "",
+        "어르신, 금방 다시 뵙네요. 오늘 저녁 여섯 시에 따님께서 전화드린다고 하셨어요.",
+    )
+    storage.upsert_turn(sid, 1, "알았어. 내일은 친구 만나러 갈 거야.", "좋으시겠어요.")
+
+    res = client.post(
+        f"/v1/sessions/{sid}/complete",
+        json={"delivered_note_ids": [n1["note_id"]]},
+    )
+    assert res.status_code == 200
+    facts = client.get("/v1/memory-facts").json()["facts"]
+    assert [f["fact_key"] for f in facts] == ["친구_만남"]
+    assert storage.list_family_notes(include_delivered=False) == []
+    assert len(storage.get_recent_session_memories(limit=5)) == 1
