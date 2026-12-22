@@ -281,9 +281,19 @@ def _analyze_turns(
                 )
             parsed = SessionAnalysis.model_validate_json(result.text or "")
             summary = parsed.summary.strip() or _fallback_summary(turns)
+            user_lines = {
+                line for t in turns
+                if t["turn_no"] > 0 and (line := (t.get("user_text") or "").strip())
+            }
+            facts = [
+                fact.model_dump(exclude={"user_evidence"})
+                for fact in parsed.facts
+                if fact.category != "schedule"
+                or (fact.user_evidence and fact.user_evidence.strip() in user_lines)
+            ]
             return (
                 summary,
-                [fact.model_dump() for fact in parsed.facts],
+                facts,
                 parsed.completed_routine_ids,
                 parsed.delivered_note_ids,
             )

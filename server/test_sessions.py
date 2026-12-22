@@ -1030,11 +1030,19 @@ def test_memory_fact_event_at_place_extraction_patch_and_live_token(tmp_path, mo
         f"/v1/sessions/{session_id}/turns/1",
         json={"user_text": "내일 오후 3시에 한양병원 가야 해", "assistant_text": "네, 기억해 둘게요."},
     )
+    client.put(
+        f"/v1/sessions/{session_id}/turns/2",
+        json={"user_text": "내일 먹여 있었지.", "assistant_text": "내일 종이접기 모임이 있으시군요."},
+    )
 
     fake_json = (
         '{"summary":"내일 오후 3시 한양병원 방문 예정.",'
         '"facts":[{"category":"schedule","fact_key":"한양병원_방문","content":"한양병원 방문",'
-        '"status":"예정","event_at":"2026-12-17T15:00","place":"한양병원"}]}'
+        '"status":"예정","event_at":"2026-12-17T15:00","place":"한양병원",'
+        '"user_evidence":"내일 오후 3시에 한양병원 가야 해"},'
+        '{"category":"schedule","fact_key":"종이접기","content":"종이접기 모임",'
+        '"status":"예정","user_evidence":"내일 종이접기 모임이 있으시군요."},'
+        '{"category":"schedule","fact_key":"산책","content":"저녁 산책 예정","status":"예정"}]}'
     )
 
     class FakeAuthTokens:
@@ -1062,6 +1070,8 @@ def test_memory_fact_event_at_place_extraction_patch_and_live_token(tmp_path, mo
     monkeypatch.setattr(main, "_get_current_weather_summary", lambda *args, **kwargs: None)
 
     completed = client.post(f"/v1/sessions/{session_id}/complete").json()
+    assert len(completed["facts"]) == 1
+    assert len(client.get("/v1/memory-facts").json()["facts"]) == 1
     fact = completed["facts"][0]
     assert fact["event_at"] == "2026-12-17T15:00"
     assert fact["place"] == "한양병원"
@@ -1611,6 +1621,9 @@ def test_live_prompt_includes_proactive_continuation_and_greeting_priority(tmp_p
     assert "인삿말이나 덕담만으로 답변을 닫지 마세요" in instruction
     assert "가벼운 질문이나 이야기 한 가지를 덧붙여" in instruction
     assert "가장 적절한 1가지만 꺼내세요" in instruction
+    assert "같은 새 일정에 대한 확인 질문은 한 번만" in instruction
+    assert "일정 내용과 날짜가 분명하면 그대로 받아들이세요" in instruction
+    assert "확인된 일정이 없으면 없다고 안내하세요" in instruction
 
     weather_instruction = prompts.build_live_system_instruction(
         summaries=[],
