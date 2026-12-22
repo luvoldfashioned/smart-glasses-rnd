@@ -470,8 +470,30 @@ def upsert_session_turn(session_id: str, turn_no: int, request: TurnUpsertReques
 
 
 @app.get("/v1/sessions")
-def list_sessions():
-    return {"sessions": storage.list_sessions()}
+def list_sessions(
+    limit: int = 20,
+    offset: int = 0,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    q: str | None = None,
+):
+    if limit < 1 or limit > 100 or offset < 0:
+        raise HTTPException(status_code=422, detail="Invalid limit or offset.")
+    try:
+        items, total = storage.query_sessions(
+            limit=limit,
+            offset=offset,
+            date_from=date_from,
+            date_to=date_to,
+            q=q,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    return {
+        "sessions": items,
+        "total": total,
+        "has_more": (offset + len(items)) < total,
+    }
 
 
 @app.get("/v1/sessions/{session_id}")
@@ -608,8 +630,32 @@ def resend_family_note(note_id: str):
 
 
 @app.get("/v1/memory-facts")
-def list_memory_facts(category: str | None = None):
-    return {"facts": storage.list_memory_facts(category=category)}
+def list_memory_facts(
+    category: str | None = None,
+    limit: int = 20,
+    offset: int = 0,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    q: str | None = None,
+):
+    if limit < 1 or limit > 100 or offset < 0:
+        raise HTTPException(status_code=422, detail="Invalid limit or offset.")
+    try:
+        items, total = storage.query_memory_facts(
+            category=category,
+            limit=limit,
+            offset=offset,
+            date_from=date_from,
+            date_to=date_to,
+            q=q,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    return {
+        "facts": items,
+        "total": total,
+        "has_more": (offset + len(items)) < total,
+    }
 
 
 @app.patch("/v1/memory-facts/{fact_id}")

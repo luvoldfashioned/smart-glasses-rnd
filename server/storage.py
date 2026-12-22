@@ -54,6 +54,51 @@ def _is_time_slot_upcoming(time_of_day: str, hour: int) -> bool:
     return False
 
 
+_KST = timezone(timedelta(hours=9))
+_ISO_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def normalize_iso_date(value: str | None) -> str | None:
+    cleaned = _normalize_optional_text(value)
+    if cleaned is None:
+        return None
+    if not _ISO_DATE_RE.fullmatch(cleaned):
+        raise ValueError("Date must be YYYY-MM-DD.")
+    date.fromisoformat(cleaned)
+    return cleaned
+
+
+def _utc_iso_to_kst_date(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    cleaned = raw.strip()
+    if cleaned.endswith("Z"):
+        cleaned = f"{cleaned[:-1]}+00:00"
+    try:
+        parsed = datetime.fromisoformat(cleaned)
+    except ValueError:
+        return cleaned[:10] if len(cleaned) >= 10 else None
+    if parsed.tzinfo is None:
+        return parsed.strftime("%Y-%m-%d")
+    return parsed.astimezone(_KST).strftime("%Y-%m-%d")
+
+
+def _matches_date_range(
+    target_date: str | None,
+    date_from: str | None,
+    date_to: str | None,
+) -> bool:
+    if not date_from and not date_to:
+        return True
+    if not target_date:
+        return False
+    if date_from and target_date < date_from:
+        return False
+    if date_to and target_date > date_to:
+        return False
+    return True
+
+
 def _row_to_routine(row: sqlite3.Row, today_str: str) -> dict:
     last_completed = row["last_completed_date"]
     return {
@@ -268,8 +313,18 @@ def get_session(session_id: str, db_path: Path | None = None) -> dict | None:
     }
 
 
-def list_sessions(limit: int = 20, db_path: Path | None = None) -> list[dict]:
+def query_sessions(
+    limit: int = 20,
+    offset: int = 0,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    q: str | None = None,
+    db_path: Path | None = None,
+) -> tuple[list[dict], int]:
     init_db(db_path)
+    norm_from = normalize_iso_date(date_from)
+    norm_to = normalize_iso_date(date_to)
+    needle = (q or "").strip().casefold()
     with closing(_connect(db_path)) as conn:
         rows = conn.execute(
             """
@@ -282,12 +337,39 @@ def list_sessions(limit: int = 20, db_path: Path | None = None) -> list[dict]:
             FROM sessions s
             LEFT JOIN turns t ON t.session_id = s.id
             GROUP BY s.id
-            ORDER BY s.started_at DESC
-            LIMIT ?
-            """,
-            (limit,),
+            ORDER BY s.started_at DESC, s.id DESC
+            """
         ).fetchall()
-    return [dict(row) for row in rows]
+    filtered: list[dict] = []
+    for row in rows:
+        item = dict(row)
+        if not _matches_date_range(_utc_iso_to_kst_date(item["started_at"]), norm_from, norm_to):
+            continue
+        if needle and needle not in (item["summary"] or "").casefold():
+            continue
+        filtered.append(item)
+    total = len(filtered)
+    safe_offset = max(0, offset)
+    return filtered[safe_offset : safe_offset + max(0, limit)], total
+
+
+def list_sessions(
+    limit: int = 20,
+    offset: int = 0,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    q: str | None = None,
+    db_path: Path | None = None,
+) -> list[dict]:
+    items, _ = query_sessions(
+        limit=limit,
+        offset=offset,
+        date_from=date_from,
+        date_to=date_to,
+        q=q,
+        db_path=db_path,
+    )
+    return items
 
 
 def complete_session(session_id: str, summary: str, db_path: Path | None = None) -> dict | None:
@@ -676,21 +758,28 @@ def upsert_memory_facts(
     return saved
 
 
-def list_memory_facts(
+def query_memory_facts(
     category: str | None = None,
     limit: int = 20,
+    offset: int = 0,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    q: str | None = None,
     db_path: Path | None = None,
     now: datetime | None = None,
-) -> list[dict]:
+) -> tuple[list[dict], int]:
     init_db(db_path)
+    norm_from = normalize_iso_date(date_from)
+    norm_to = normalize_iso_date(date_to)
+    needle = (q or "").strip().casefold()
     reference_now = now or datetime.now()
     today_str = reference_now.strftime("%Y-%m-%d")
     now_iso = reference_now.strftime("%Y-%m-%dT%H:%M")
     where_clause = "WHERE category = ? " if category else ""
     params: tuple = (
-        (today_str, now_iso, category, limit)
+        (today_str, now_iso, category)
         if category
-        else (today_str, now_iso, limit)
+        else (today_str, now_iso)
     )
     with closing(_connect(db_path)) as conn:
         rows = conn.execute(
@@ -726,12 +815,54 @@ def list_memory_facts(
                 sort_rank ASC,
                 CASE WHEN sort_rank = 0 THEN event_at ELSE '' END ASC,
                 CASE WHEN sort_rank = 2 THEN event_at ELSE '' END DESC,
-                updated_at DESC
-            LIMIT ?
+                updated_at DESC,
+                fact_id DESC
             """,
             params,
         ).fetchall()
-    return [dict(row) for row in rows]
+    filtered: list[dict] = []
+    for row in rows:
+        item = dict(row)
+        target_date = (
+            item["event_at"][:10]
+            if item.get("event_at")
+            else _utc_iso_to_kst_date(item.get("updated_at"))
+        )
+        if not _matches_date_range(target_date, norm_from, norm_to):
+            continue
+        if needle:
+            haystack = " ".join(
+                (item.get("content") or "", item.get("place") or "", item.get("fact_key") or "")
+            ).casefold()
+            if needle not in haystack:
+                continue
+        filtered.append(item)
+    total = len(filtered)
+    safe_offset = max(0, offset)
+    return filtered[safe_offset : safe_offset + max(0, limit)], total
+
+
+def list_memory_facts(
+    category: str | None = None,
+    limit: int = 20,
+    offset: int = 0,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    q: str | None = None,
+    db_path: Path | None = None,
+    now: datetime | None = None,
+) -> list[dict]:
+    items, _ = query_memory_facts(
+        category=category,
+        limit=limit,
+        offset=offset,
+        date_from=date_from,
+        date_to=date_to,
+        q=q,
+        db_path=db_path,
+        now=now,
+    )
+    return items
 
 
 def get_memory_fact(fact_id: str, db_path: Path | None = None) -> dict | None:
