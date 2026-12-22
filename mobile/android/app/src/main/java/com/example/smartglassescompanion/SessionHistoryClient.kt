@@ -48,6 +48,7 @@ internal data class FamilyNoteItem(
     val noteId: String,
     val author: String,
     val content: String,
+    val isPriority: Boolean = false,
     val createdAt: String,
     val deliveredAt: String?,
 )
@@ -226,6 +227,7 @@ private fun JSONObject.toFamilyNoteItem(): FamilyNoteItem = FamilyNoteItem(
     noteId = optString("note_id"),
     author = optString("author"),
     content = optString("content"),
+    isPriority = optBoolean("is_priority", false),
     createdAt = optString("created_at"),
     deliveredAt = if (isNull("delivered_at")) null else optString("delivered_at").takeIf { it.isNotBlank() },
 )
@@ -262,11 +264,16 @@ internal suspend fun fetchFamilyNotes(includeDelivered: Boolean = true): List<Fa
     return result
 }
 
-internal suspend fun createFamilyNote(author: String, content: String): FamilyNoteItem? {
+internal suspend fun createFamilyNote(
+    author: String,
+    content: String,
+    isPriority: Boolean = false,
+): FamilyNoteItem? {
     var result: FamilyNoteItem? = null
     val payload = JSONObject()
         .put("author", author)
         .put("content", content)
+        .put("is_priority", isPriority)
         .toString()
         .toRequestBody(jsonMediaType)
     val request = Request.Builder()

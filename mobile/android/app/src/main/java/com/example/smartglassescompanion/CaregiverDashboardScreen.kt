@@ -258,6 +258,8 @@ private fun FamilyNotesTab(refreshTick: Int) {
     var notes by remember { mutableStateOf<List<FamilyNoteItem>?>(null) }
     var selectedAuthor by remember { mutableStateOf(AUTHOR_PRESETS.first()) }
     var contentInput by remember { mutableStateOf("") }
+    var isPriority by remember { mutableStateOf(false) }
+    var showDeliveryHelpDialog by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
     var isSubmitting by remember { mutableStateOf(false) }
     var busyNoteId by remember { mutableStateOf<String?>(null) }
@@ -405,8 +407,43 @@ private fun FamilyNotesTab(refreshTick: Int) {
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = if (isPriority) Color(0xFFFBECE8) else SsudamColors.WallWarm,
+                            border = BorderStroke(
+                                1.dp,
+                                if (isPriority) SsudamColors.Terracotta.copy(alpha = 0.5f) else Color(0xFFE6E2D8),
+                            ),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .clickable { isPriority = !isPriority },
+                        ) {
+                            Text(
+                                text = if (isPriority) "★ 먼저 전하기" else "☆ 먼저 전하기",
+                                fontSize = 13.sp,
+                                fontWeight = if (isPriority) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isPriority) SsudamColors.Terracotta else SsudamColors.TextSecondary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            )
+                        }
+                        Text(
+                            text = "ⓘ 전달 안내",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = SsudamColors.TextSecondary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { showDeliveryHelpDialog = true }
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                        )
+                    }
                     HistoryPillButton(
                         label = if (isSubmitting) "등록 중..." else "메모 남기기",
                         containerColor = SsudamColors.SagePrimary,
@@ -418,11 +455,12 @@ private fun FamilyNotesTab(refreshTick: Int) {
                             scope.launch {
                                 isSubmitting = true
                                 errorMessage = null
-                                val created = createFamilyNote(selectedAuthor, trimmed)
+                                val created = createFamilyNote(selectedAuthor, trimmed, isPriority)
                                 if (created == null) {
                                     errorMessage = "메모를 등록하지 못했어요"
                                 } else {
                                     contentInput = ""
+                                    isPriority = false
                                     loadNotes()
                                 }
                                 isSubmitting = false
@@ -491,7 +529,7 @@ private fun FamilyNotesTab(refreshTick: Int) {
                     ) {
                         SsudamAvatarBadge(size = 48.dp)
                         Text(
-                            text = "아직 남긴 메모가 없어요\n다음 대화 첫인사에서 전해 드릴 내용을 적어 주세요",
+                            text = "아직 남긴 메모가 없어요\n다음 대화에서 전해 드릴 소식을 적어 주세요",
                             fontSize = 16.sp,
                             lineHeight = 24.sp,
                             fontWeight = FontWeight.Medium,
@@ -549,6 +587,20 @@ private fun FamilyNotesTab(refreshTick: Int) {
                                             fontWeight = FontWeight.Medium,
                                             color = SsudamColors.TextSecondary,
                                         )
+                                        if (item.isPriority) {
+                                            Surface(
+                                                shape = RoundedCornerShape(50),
+                                                color = Color(0xFFFBECE8),
+                                            ) {
+                                                Text(
+                                                    text = "★ 먼저 전하기",
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = SsudamColors.Terracotta,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                        }
                                     }
                                     Row(
                                         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -624,6 +676,54 @@ private fun FamilyNotesTab(refreshTick: Int) {
                 }
             }
         }
+    }
+
+    if (showDeliveryHelpDialog) {
+        AlertDialog(
+            onDismissRequest = { showDeliveryHelpDialog = false },
+            containerColor = SsudamColors.PaperBg,
+            titleContentColor = SsudamColors.TextPrimary,
+            textContentColor = SsudamColors.TextSecondary,
+            title = {
+                Text(
+                    text = "가족 메모 전달 안내",
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "• ★ 먼저 전하기: 표시한 메모 중 가장 오래된 1건을 다음 대화 첫인사에서 먼저 전합니다. 여러 건이면 나머지는 다음 차례까지 대기합니다.",
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                    )
+                    Text(
+                        text = "• 일반 메모: 대화가 이어질 때 자연스럽게 전해지며, 대화가 짧게 끝나면 다음 대화로 미뤄질 수 있습니다.",
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                    )
+                    Text(
+                        text = "• 응답 없이 종료된 경우: 첫인사 직후 어르신 응답이 없으면 전달 완료로 처리하지 않고 대기 상태를 유지합니다.",
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                    )
+                    Text(
+                        text = "• 전달 완료 기준: 말벗이 대화 중 내용을 언급한 기록 기준이며, 실제 청취까지 보장하지는 않습니다. 필요하면 '다시 전달'을 눌러 주세요.",
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDeliveryHelpDialog = false }) {
+                    Text(
+                        text = "확인",
+                        color = SsudamColors.SagePrimary,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            },
+        )
     }
 
     val targetDelete = confirmDeleteNote
