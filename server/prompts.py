@@ -210,21 +210,26 @@ def _describe_elapsed_time(reference_dt: datetime, current_time: datetime) -> st
     return f"{delta_days}일 전"
 
 
+_UNSET = object()
+
+
 def _build_returning_greeting_guidance(
     latest_item: str | dict | None,
     current_time: datetime | None,
-    last_interaction_at: str | None = None,
+    last_interaction_at: str | None | object = _UNSET,
 ) -> str:
-    summary_dt = (
-        _parse_local_datetime(latest_item.get("ended_at") or latest_item.get("started_at"))
-        if isinstance(latest_item, dict)
-        else None
-    )
-    interaction_dt = _parse_local_datetime(last_interaction_at)
-    if summary_dt is not None and interaction_dt is not None:
-        ref_dt = max(summary_dt, interaction_dt)
+    if last_interaction_at is not _UNSET:
+        ref_dt = (
+            _parse_local_datetime(last_interaction_at)
+            if isinstance(last_interaction_at, str)
+            else None
+        )
     else:
-        ref_dt = interaction_dt or summary_dt
+        ref_dt = (
+            _parse_local_datetime(latest_item.get("ended_at") or latest_item.get("started_at"))
+            if isinstance(latest_item, dict)
+            else None
+        )
     if current_time is not None and ref_dt is not None:
         diff_minutes = max(0, int((current_time - ref_dt).total_seconds() // 60))
         delta_days = (current_time.date() - ref_dt.date()).days
@@ -264,7 +269,7 @@ def build_live_system_instruction(
     due_routines: list[dict] | None = None,
     upcoming_routines: list[dict] | None = None,
     tomorrow_routines: list[dict] | None = None,
-    last_interaction_at: str | None = None,
+    last_interaction_at: str | None | object = _UNSET,
 ) -> str:
     prompt = LIVE_COMPANION_SYSTEM_PROMPT
     if current_time is not None:
@@ -282,7 +287,12 @@ def build_live_system_instruction(
             "어르신이 따로 묻지 않는데 같은 대화 안에서 날씨나 비 이야기를 반복하지 마세요. "
             "다른 지역이나 제공되지 않은 날짜의 예보는 추측하지 말고 솔직히 모른다고 말하세요."
         )
-    if not summaries and not last_interaction_at:
+    has_prior_interaction = (
+        bool(summaries)
+        if last_interaction_at is _UNSET
+        else isinstance(last_interaction_at, str) and bool(last_interaction_at.strip())
+    )
+    if not has_prior_interaction:
         base = f"{prompt}\n\n{FIRST_MEETING_GREETING_INSTRUCTION}"
     elif not summaries:
         greeting_guidance = _build_returning_greeting_guidance(

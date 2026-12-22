@@ -141,6 +141,7 @@ def test_live_token_injects_recent_summaries(tmp_path, monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
     client = TestClient(main.app)
     session_id = client.post("/v1/sessions").json()["session_id"]
+    storage.upsert_turn(session_id, 1, "손주 동우와 식물원 갈 거야.", "즐거운 시간 보내시겠어요.")
     client.post(f"/v1/sessions/{session_id}/complete", json={"summary": "손주 동우와 식물원 예정."})
 
     captured = {}
@@ -497,6 +498,7 @@ def test_delete_memory_fact_excludes_linked_session_summary_from_live_token_whil
             }
         ],
     )
+    storage.upsert_turn(s1, 1, "내일 오후 3시에 치과 예약이 있어.", "알겠습니다.")
     client.post(f"/v1/sessions/{s1}/complete", json={"summary": "내일 오후 3시 치과 예약이 있음."})
     time.sleep(0.01)
 
@@ -505,6 +507,7 @@ def test_delete_memory_fact_excludes_linked_session_summary_from_live_token_whil
         s2,
         [{"category": "preference", "fact_key": "좋아하는_음식", "content": "국수를 좋아하심", "status": "완료"}],
     )
+    storage.upsert_turn(s2, 1, "오늘 점심에 국수 먹었어.", "맛있게 드셨네요.")
     client.post(f"/v1/sessions/{s2}/complete", json={"summary": "오늘 점심에 국수를 드심."})
 
     facts = client.get("/v1/memory-facts").json()["facts"]
@@ -562,10 +565,12 @@ def test_delete_memory_fact_auto_excludes_echo_session_summaries(tmp_path, monke
             }
         ],
     )
+    storage.upsert_turn(s1, 1, "공원 나들이 취소하고 집에 있을래.", "편히 쉬세요.")
     client.post(f"/v1/sessions/{s1}/complete", json={"summary": "12월 17일 공원 나들이를 취소하고 실내에 머물기로 함."})
     time.sleep(0.01)
 
     s2 = client.post("/v1/sessions").json()["session_id"]
+    storage.upsert_turn(s2, 1, "내일 일정이 뭐야?", "실내에서 휴식하기로 하셨어요.")
     client.post(
         f"/v1/sessions/{s2}/complete",
         json={"summary": "어르신이 내일 일정을 물었고, 말벗이 실내에서 휴식하기로 했다고 안내함."},
@@ -573,6 +578,7 @@ def test_delete_memory_fact_auto_excludes_echo_session_summaries(tmp_path, monke
     time.sleep(0.01)
 
     s3 = client.post("/v1/sessions").json()["session_id"]
+    storage.upsert_turn(s3, 1, "12월 17일에 은행 가야 해.", "기억해 두겠습니다.")
     client.post(f"/v1/sessions/{s3}/complete", json={"summary": "12월 17일 은행 방문 예정."})
 
     captured = {}
@@ -1593,6 +1599,7 @@ def test_live_prompt_includes_proactive_continuation_and_greeting_priority(tmp_p
     client = TestClient(main.app)
 
     sid = storage.create_session()["session_id"]
+    storage.upsert_turn(sid, 1, "오늘 산책 다녀왔어.", "상쾌하셨겠어요.")
     storage.complete_session(sid, "어르신이 산책 이야기를 하셨습니다.")
 
     captured = {}
@@ -2207,3 +2214,73 @@ def test_same_day_distinct_times_split_without_place_leak_while_correction_updat
     by_time_fix = {f["event_at"]: f for f in facts_after_correction}
     assert by_time_fix["2026-12-23T10:00"]["place"] == "가병원"
     assert by_time_fix["2026-12-23T15:00"]["place"] is None
+
+
+def test_greeting_only_session_with_nonempty_summary_does_not_trigger_returning_greeting(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
+    client = TestClient(main.app)
+
+    captured = {}
+
+    class FakeAuthTokens:
+        def create(self, config):
+            captured["config"] = config
+            return SimpleNamespace(name="auth_tokens/fake-token")
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.auth_tokens = FakeAuthTokens()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(main.genai, "Client", FakeClient)
+    monkeypatch.setattr(main, "_get_current_weather_summary", lambda *args, **kwargs: None)
+
+    # 케이스 A: 사용자 발화 0건 + 첫인사 1건 + 비어 있지 않은 요약 1건 → 첫 만남 유지
+    s_greet = storage.create_session()["session_id"]
+    storage.upsert_turn(s_greet, 0, "", "안녕하세요, 어르신.")
+    storage.complete_session(s_greet, "첫인사만 진행하고 종료함.")
+
+    assert storage.get_last_completed_user_session_ended_at() is None
+    client.post("/v1/live-tokens")
+    inst_a = captured["config"].live_connect_constraints.config.system_instruction
+    assert "아직 이전 대화 기록이 없습니다" in inst_a
+    assert "[첫 인사 방향]" not in inst_a
+
+    # 케이스 B: 과거 유효 사용자 대화 이후 최신 첫인사 전용 세션이 추가되어도
+    # storage는 과거 유효 사용자 대화 시각을 반환하고, 경과 시간도 과거 유효 대화 기준을 사용
+    s_valid = storage.create_session()["session_id"]
+    storage.upsert_turn(s_valid, 1, "산책 다녀왔어.", "상쾌하셨겠어요.")
+    valid_ended_at = storage.complete_session(s_valid, "산책 이야기를 하셨습니다.")["ended_at"]
+    time.sleep(0.01)
+    s_greet_later = storage.create_session()["session_id"]
+    storage.upsert_turn(s_greet_later, 0, "", "안녕하세요, 어르신.")
+    storage.complete_session(s_greet_later, "첫인사만 진행하고 종료함.")
+    assert storage.get_last_completed_user_session_ended_at() == valid_ended_at
+
+    now = datetime(2026, 12, 22, 16, 30)
+    inst_b = prompts.build_live_system_instruction(
+        summaries=[
+            {
+                "summary": "첫인사만 진행하고 종료함.",
+                "started_at": "2026-12-22T16:25:00",
+                "ended_at": "2026-12-22T16:26:00",
+            },
+            {
+                "summary": "이틀 전 산책 이야기를 하셨습니다.",
+                "started_at": "2026-12-20T10:00:00",
+                "ended_at": "2026-12-20T10:15:00",
+            },
+        ],
+        current_time=now,
+        last_interaction_at="2026-12-20T10:15:00",
+    )
+    assert "그저께" in inst_b
+    assert "금방 다시 오셨네요" not in inst_b
