@@ -361,7 +361,7 @@ def test_memory_facts_upsert_persists_across_unrelated_sessions(tmp_path, monkey
     )
     client.post(f"/v1/sessions/{s2}/complete", json={"summary": "치과 예약을 오후 3시로 변경."})
 
-    for idx in range(3):
+    for idx in range(5):
         sid = client.post("/v1/sessions").json()["session_id"]
         client.post(f"/v1/sessions/{sid}/complete", json={"summary": f"무관한 일상 대화 {idx}."})
 
@@ -1497,3 +1497,120 @@ def test_complete_session_marks_only_actually_spoken_injected_family_notes(tmp_p
 def test_live_prompt_includes_soft_slot_filling_guidance():
     assert "한 번에 한 가지만 부드럽게" in prompts.LIVE_COMPANION_SYSTEM_PROMPT
     assert "더 캐묻지 말고" in prompts.LIVE_COMPANION_SYSTEM_PROMPT
+
+
+def test_get_recent_session_memories_returns_up_to_five_with_timestamps(tmp_path, monkeypatch):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    for idx in range(1, 7):
+        sid = storage.create_session()["session_id"]
+        storage.complete_session(sid, f"세션 요약 {idx}")
+
+    memories = storage.get_recent_session_memories(limit=5)
+    assert len(memories) == 5
+    assert [m["summary"] for m in memories] == [
+        "세션 요약 6",
+        "세션 요약 5",
+        "세션 요약 4",
+        "세션 요약 3",
+        "세션 요약 2",
+    ]
+    assert all(m["started_at"] and m["ended_at"] for m in memories)
+
+
+def test_build_live_system_instruction_adapts_greeting_by_elapsed_time():
+    now = datetime(2026, 12, 16, 17, 30)
+
+    just_now_instruction = prompts.build_live_system_instruction(
+        summaries=[
+            {
+                "summary": "아까 파전 이야기를 하셨습니다.",
+                "started_at": "2026-12-16T17:20:00",
+                "ended_at": "2026-12-16T17:25:00",
+            }
+        ],
+        current_time=now,
+    )
+    assert "[12월 16일 (수) · 약 5분 전] 아까 파전 이야기를 하셨습니다." in just_now_instruction
+    assert "[첫 인사 방향]" in just_now_instruction
+    assert "금방 다시 오셨네요" in just_now_instruction
+
+    same_day_instruction = prompts.build_live_system_instruction(
+        summaries=[
+            {
+                "summary": "점심에 된장찌개를 드셨습니다.",
+                "started_at": "2026-12-16T15:10:00",
+                "ended_at": "2026-12-16T15:30:00",
+            }
+        ],
+        current_time=now,
+    )
+    assert "[12월 16일 (수) · 오늘 · 약 2시간 전]" in same_day_instruction
+    assert "같은 날 조금 전" in same_day_instruction
+
+    two_days_ago_instruction = prompts.build_live_system_instruction(
+        summaries=[
+            {
+                "summary": "이틀 전 산책을 다녀오셨습니다.",
+                "started_at": "2026-12-14T10:00:00",
+                "ended_at": "2026-12-14T10:15:00",
+            }
+        ],
+        current_time=now,
+    )
+    assert "[12월 14일 (월) · 그저께]" in two_days_ago_instruction
+    assert "매번 같은 표현이 반복되지 않게" in two_days_ago_instruction
+
+
+def test_live_prompt_includes_proactive_continuation_and_greeting_priority(tmp_path, monkeypatch):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
+    client = TestClient(main.app)
+
+    sid = storage.create_session()["session_id"]
+    storage.complete_session(sid, "어르신이 산책 이야기를 하셨습니다.")
+
+    captured = {}
+
+    class FakeAuthTokens:
+        def create(self, config):
+            captured["config"] = config
+            return type("Token", (), {"name": "ephemeral-token-proactive"})()
+
+    class FakeClient:
+        def __init__(self, api_key, http_options):
+            self.auth_tokens = FakeAuthTokens()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(main.genai, "Client", FakeClient)
+    monkeypatch.setattr(main, "_get_current_weather_summary", lambda *args, **kwargs: None)
+
+    res = client.post("/v1/live-tokens")
+    assert res.status_code == 200
+    instruction = captured["config"].live_connect_constraints.config.system_instruction
+    assert "인삿말이나 덕담만으로 답변을 닫지 마세요" in instruction
+    assert "가벼운 질문이나 이야기 한 가지를 덧붙여" in instruction
+    assert "가장 적절한 1가지만 꺼내세요" in instruction
+
+    weather_instruction = prompts.build_live_system_instruction(
+        summaries=[],
+        current_weather="서울 기준: 이슬비, 기온 4.8°C",
+    )
+    assert "날씨나 비 이야기를 반복하지 마세요" in weather_instruction
+
+
+def test_excluded_memory_does_not_take_one_of_five_slots(tmp_path):
+    db = tmp_path / "test.db"
+    for idx in range(6):
+        sid = storage.create_session(db)["session_id"]
+        storage.complete_session(sid, str(idx), db)
+
+    storage.exclude_sessions_from_memory([sid], db)
+
+    memories = storage.get_recent_session_memories(db_path=db)
+    assert {item["summary"] for item in memories} == {"0", "1", "2", "3", "4"}
+    assert storage.get_session(sid, db)["summary"] == "5"

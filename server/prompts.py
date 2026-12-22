@@ -32,6 +32,7 @@ LIVE_COMPANION_SYSTEM_PROMPT = (
     "상대는 한 분의 어르신이므로 '여러분'이나 '당신' 대신 '어르신'으로만 부르세요. "
     "확인하지 않은 사실, 기억에 없는 약속, 복약 완료, 보호자에게 전달했다는 사실을 지어내지 마세요. 제공되지 않은 정보는 추측하지 말고 솔직히 모른다고 말하세요. "
     "어르신이 대화를 마치고 싶어 하거나 식사·외출·휴식·방문자 등으로 자리를 비워야 함을 분명히 밝히면 따뜻한 작별 인사를 한 문장 말하고 end_conversation 도구를 호출하세요. 단순한 침묵이나 잠깐의 고민에는 호출하지 마세요. "
+    "어르신이 대화를 마치겠다고 하기 전에는 인삿말이나 덕담만으로 답변을 닫지 마세요. 따뜻한 공감을 건네더라도 어르신이 '응', '알겠어'처럼 짧게 답하면 오늘 기분·식사·취미·관심사처럼 부담 없는 가벼운 질문이나 이야기 한 가지를 덧붙여 대화를 자연스럽게 이어가세요. "
     "같은 대화 안에서는 이미 한 번 챙긴 루틴·일정·가족 메모를 매 턴 반복하지 마세요. "
     "내부 분류나 기록용 문구는 읽지 마세요."
 )
@@ -142,8 +143,78 @@ FIRST_MEETING_GREETING_INSTRUCTION = (
 )
 
 
+def _parse_local_datetime(raw: str | None) -> datetime | None:
+    if not raw:
+        return None
+    cleaned = raw.strip()
+    if cleaned.endswith("Z"):
+        cleaned = f"{cleaned[:-1]}+00:00"
+    try:
+        parsed = datetime.fromisoformat(cleaned)
+    except ValueError:
+        return None
+    if parsed.tzinfo is not None:
+        return parsed.astimezone().replace(tzinfo=None)
+    return parsed
+
+
+def _describe_elapsed_time(reference_dt: datetime, current_time: datetime) -> str:
+    diff_minutes = max(0, int((current_time - reference_dt).total_seconds() // 60))
+    delta_days = (current_time.date() - reference_dt.date()).days
+    if delta_days <= 0:
+        if diff_minutes < 2:
+            return "방금 전"
+        if diff_minutes < 60:
+            return f"약 {diff_minutes}분 전"
+        return f"오늘 · 약 {max(1, round(diff_minutes / 60))}시간 전"
+    if delta_days == 1:
+        return "어제"
+    if delta_days == 2:
+        return "그저께"
+    return f"{delta_days}일 전"
+
+
+def _build_returning_greeting_guidance(
+    latest_item: str | dict,
+    current_time: datetime | None,
+) -> str:
+    ref_dt = (
+        _parse_local_datetime(latest_item.get("ended_at") or latest_item.get("started_at"))
+        if isinstance(latest_item, dict)
+        else None
+    )
+    if current_time is not None and ref_dt is not None:
+        diff_minutes = max(0, int((current_time - ref_dt).total_seconds() // 60))
+        delta_days = (current_time.date() - ref_dt.date()).days
+        elapsed = _describe_elapsed_time(ref_dt, current_time)
+        if delta_days <= 0 and diff_minutes <= 15:
+            timing_tone = (
+                f"직전 대화가 {elapsed}(약 {diff_minutes}분 전) 끝났습니다. "
+                "오랜만에 보는 듯한 정형 인사 대신 '금방 다시 오셨네요', '아까 이야기에 이어서~'처럼 방금 대화한 흐름을 자연스럽게 이어 첫인사를 시작하세요."
+            )
+        elif delta_days <= 0 and diff_minutes < 240:
+            timing_tone = (
+                f"직전 대화가 같은 날 조금 전({elapsed}) 있었습니다. "
+                "처음 만나는 인사나 오랜만이라는 표현 대신 오늘 다시 만난 가벼운 톤으로 직전 화제·메모·임박 일정 중 하나를 자연스럽게 연결하세요."
+            )
+        else:
+            timing_tone = (
+                f"직전 대화는 {elapsed}이었습니다. "
+                "현재 시각·날씨에 어울리는 따뜻한 안부와 함께 최근 기억이나 관심사를 활용해 매번 같은 표현이 반복되지 않게 첫인사를 건네세요."
+            )
+    else:
+        timing_tone = "이전 대화 기억과 현재 상황을 바탕으로 매번 똑같은 정형 인사 대신 자연스럽게 말을 여세요."
+
+    priority_guide = (
+        "첫 인사 한 문장에 여러 용건을 한꺼번에 몰아넣지 말고, "
+        "[가족이 남긴 메모]가 있으면 가장 먼저 전하고, 없을 때만 임박 일정·현재 루틴·직전 대화 화제 중 가장 적절한 1가지만 꺼내세요. "
+        "나머지 화제나 예정 루틴은 대화가 이어질 때 한 턴에 하나씩 자연스럽게 풀어내세요."
+    )
+    return f"[첫 인사 방향]\n{timing_tone}\n{priority_guide}"
+
+
 def build_live_system_instruction(
-    summaries: list[str],
+    summaries: list[str | dict],
     family_notes: list[dict] | None = None,
     memory_facts: list[dict] | None = None,
     current_time: datetime | None = None,
@@ -162,21 +233,39 @@ def build_live_system_instruction(
         prompt = (
             f"{prompt}\n\n"
             f"[현재 날씨]\n{current_weather}\n"
-            "날씨를 물으면 위 현재 날씨와 오늘·내일·모레 예보를 바탕으로 짧고 친근하게 답하세요. 다른 지역이나 제공되지 않은 날짜의 예보는 추측하지 말고 솔직히 모른다고 말하세요."
+            "날씨를 물으면 위 현재 날씨와 오늘·내일·모레 예보를 바탕으로 짧고 친근하게 답하세요. "
+            "날씨는 첫 인사나 외출 이야기처럼 자연스럽게 어울릴 때 가끔 한 번만 가볍게 언급하고, "
+            "어르신이 따로 묻지 않는데 같은 대화 안에서 날씨나 비 이야기를 반복하지 마세요. "
+            "다른 지역이나 제공되지 않은 날짜의 예보는 추측하지 말고 솔직히 모른다고 말하세요."
         )
     if not summaries:
         base = f"{prompt}\n\n{FIRST_MEETING_GREETING_INSTRUCTION}"
     else:
-        memory_lines = "\n".join(
-            f"{index}. {item}" for index, item in enumerate(summaries, start=1)
-        )
+        formatted_lines = []
+        for index, item in enumerate(summaries, start=1):
+            if isinstance(item, dict):
+                summary_text = item.get("summary", "")
+                ref_dt = _parse_local_datetime(item.get("ended_at") or item.get("started_at"))
+                meta_parts = []
+                if ref_dt is not None:
+                    weekday = WEEKDAY_LABELS_KO[ref_dt.weekday()]
+                    meta_parts.append(f"{ref_dt.month}월 {ref_dt.day}일 ({weekday})")
+                    if current_time is not None:
+                        meta_parts.append(_describe_elapsed_time(ref_dt, current_time))
+                prefix = f"[{' · '.join(meta_parts)}] " if meta_parts else ""
+                formatted_lines.append(f"{index}. {prefix}{summary_text}")
+            else:
+                formatted_lines.append(f"{index}. {item}")
+        memory_lines = "\n".join(formatted_lines)
+        greeting_guidance = _build_returning_greeting_guidance(summaries[0], current_time)
         base = (
             f"{prompt}\n\n"
             f"[이전 대화 기억]\n최근 세션부터 시간 역순입니다.\n{memory_lines}\n"
             "같은 예약에 명시적인 변경이 있으면 가장 최근에 확인된 값으로 답하세요. "
             "예전 시간이 여러 번 나와도 변경 전 값입니다. 단순 질문은 변경으로 해석하지 마세요. "
             "어느 예약인지 또는 변경값이 불분명하면 짧게 되물으세요. "
-            "이미 끝난 식사·복약 내용은 다시 확인하지 말고, 어르신의 관심사나 남은 일정·루틴 위주로 자연스럽게 대화를 이어가세요."
+            "이미 끝난 식사·복약 내용은 다시 확인하지 말고, 어르신의 관심사나 남은 일정·루틴 위주로 자연스럽게 대화를 이어가세요.\n\n"
+            f"{greeting_guidance}"
         )
     if memory_facts:
         formatted_facts = []

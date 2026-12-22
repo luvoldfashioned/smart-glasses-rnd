@@ -311,6 +311,22 @@ def get_recent_summaries(limit: int = 3, db_path: Path | None = None) -> list[st
     return [row["summary"] for row in rows]
 
 
+def get_recent_session_memories(limit: int = 5, db_path: Path | None = None) -> list[dict]:
+    init_db(db_path)
+    with closing(_connect(db_path)) as conn:
+        rows = conn.execute(
+            """
+            SELECT summary, started_at, ended_at
+            FROM sessions
+            WHERE summary != '' AND memory_excluded = 0
+            ORDER BY started_at DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
 def list_active_memory_sessions(limit: int = 10, db_path: Path | None = None) -> list[dict]:
     init_db(db_path)
     with closing(_connect(db_path)) as conn:
