@@ -975,6 +975,12 @@ private fun MemoryFactsTab(refreshTick: Int) {
     var facts by remember { mutableStateOf<List<MemoryFactItem>?>(null) }
     var routines by remember { mutableStateOf<List<RoutineItem>?>(null) }
     var selectedCategory by remember { mutableStateOf<String?>(null) }
+    var selectedPeriod by remember { mutableStateOf(HistoryPeriodFilter.ALL) }
+    var searchInput by remember { mutableStateOf("") }
+    var appliedQuery by remember { mutableStateOf("") }
+    var factsTotal by remember { mutableStateOf(0) }
+    var factsHasMore by remember { mutableStateOf(false) }
+    var isLoadingMore by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
     var busyFactId by remember { mutableStateOf<String?>(null) }
     var busyRoutineId by remember { mutableStateOf<String?>(null) }
@@ -993,29 +999,49 @@ private fun MemoryFactsTab(refreshTick: Int) {
     var confirmDeleteRoutine by remember { mutableStateOf<RoutineItem?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    fun loadFacts() {
+    fun loadFacts(append: Boolean = false) {
         scope.launch {
-            isLoading = true
+            if (append) {
+                isLoadingMore = true
+            } else {
+                isLoading = true
+            }
             errorMessage = null
-            val loadedFacts = fetchMemoryFacts()
-            val loadedRoutines = fetchRoutines()
-            if (loadedFacts == null && loadedRoutines == null) {
+            val (dateFrom, dateTo) = resolvePeriodDateRange(selectedPeriod)
+            val offset = if (append) facts.orEmpty().size else 0
+            val loadedFacts = queryMemoryFacts(
+                category = selectedCategory,
+                limit = 20,
+                offset = offset,
+                dateFrom = dateFrom,
+                dateTo = dateTo,
+                query = appliedQuery,
+            )
+            val loadedRoutines = if (append) null else fetchRoutines()
+            if (loadedFacts == null && (append || loadedRoutines == null)) {
                 errorMessage = "안부·일정 기록을 불러오지 못했어요"
             } else {
-                if (loadedFacts != null) facts = loadedFacts
+                if (loadedFacts != null) {
+                    facts = if (append) {
+                        (facts.orEmpty() + loadedFacts.items).distinctBy { it.factId }
+                    } else {
+                        loadedFacts.items
+                    }
+                    factsTotal = loadedFacts.total
+                    factsHasMore = loadedFacts.hasMore
+                }
                 if (loadedRoutines != null) routines = loadedRoutines
             }
             isLoading = false
+            isLoadingMore = false
         }
     }
 
-    LaunchedEffect(refreshTick) {
-        loadFacts()
+    LaunchedEffect(refreshTick, selectedCategory, selectedPeriod, appliedQuery) {
+        loadFacts(append = false)
     }
 
-    val filteredFacts = facts.orEmpty().filter { fact ->
-        selectedCategory == null || fact.category == selectedCategory
-    }
+    val filteredFacts = facts.orEmpty()
     val routineList = routines.orEmpty()
     val todayRoutines = routineList.filter { it.enabled && isRoutineScheduledToday(it.weekdays) }
     val todayDoneCount = todayRoutines.count { it.completedToday }
@@ -1238,6 +1264,83 @@ private fun MemoryFactsTab(refreshTick: Int) {
                         }
                     }
                 }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    HistoryPeriodFilter.entries.forEach { period ->
+                        val active = period == selectedPeriod
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = if (active) SsudamColors.SageTint else Color.Transparent,
+                            border = BorderStroke(
+                                1.dp,
+                                if (active) SsudamColors.SagePrimary else Color(0xFFE6E2D8),
+                            ),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .clickable { selectedPeriod = period },
+                        ) {
+                            Text(
+                                text = period.label,
+                                fontSize = 12.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                color = if (active) SsudamColors.SagePrimary else SsudamColors.TextSecondary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = searchInput,
+                        onValueChange = { searchInput = it.replace("\n", "") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                        placeholder = {
+                            Text(
+                                text = "내용·장소 검색",
+                                fontSize = 14.sp,
+                                color = SsudamColors.TextSecondary.copy(alpha = 0.5f),
+                            )
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = SsudamColors.SagePrimary,
+                            unfocusedBorderColor = SsudamColors.CardBorder,
+                            focusedTextColor = SsudamColors.TextPrimary,
+                            unfocusedTextColor = SsudamColors.TextPrimary,
+                        ),
+                    )
+                    HistoryPillButton(
+                        label = "검색",
+                        containerColor = SsudamColors.SagePrimary,
+                        contentColor = Color.White,
+                        onClick = { appliedQuery = searchInput.trim() },
+                    )
+                    if (appliedQuery.isNotEmpty() || searchInput.isNotEmpty()) {
+                        Text(
+                            text = "초기화",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = SsudamColors.TextSecondary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    searchInput = ""
+                                    appliedQuery = ""
+                                }
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                        )
+                    }
+                }
             }
         }
 
@@ -1303,12 +1406,12 @@ private fun MemoryFactsTab(refreshTick: Int) {
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             SsudamAvatarBadge(size = 48.dp)
-                            Text(
-                                text = if (selectedCategory == null) {
-                                    "아직 정리된 안부·일정 기억이 없어요\n대화를 나누면 식사·복약·약속이 여기에 정리됩니다"
-                                } else {
-                                    "선택한 항목에 해당하는 기록이 아직 없어요"
-                                },
+                                Text(
+                                    text = if (selectedCategory == null && selectedPeriod == HistoryPeriodFilter.ALL && appliedQuery.isBlank()) {
+                                        "아직 정리된 안부·일정 기억이 없어요\n대화를 나누면 식사·복약·약속이 여기에 정리됩니다"
+                                    } else {
+                                        "선택한 조건에 해당하는 기록이 없어요"
+                                    },
                                 fontSize = 16.sp,
                                 lineHeight = 24.sp,
                                 fontWeight = FontWeight.Medium,
@@ -1470,6 +1573,25 @@ private fun MemoryFactsTab(refreshTick: Int) {
                                             .padding(horizontal = 10.dp, vertical = 6.dp),
                                     )
                                 }
+                            }
+                        }
+                    }
+                    if (factsHasMore) {
+                        item(key = "facts_load_more") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                HistoryPillButton(
+                                    label = if (isLoadingMore) "불러오는 중..." else "더 보기 (${filteredFacts.size}/$factsTotal)",
+                                    containerColor = SsudamColors.CardSurface,
+                                    contentColor = SsudamColors.SagePrimary,
+                                    elevated = true,
+                                    enabled = !isLoadingMore,
+                                    onClick = { loadFacts(append = true) },
+                                )
                             }
                         }
                     }

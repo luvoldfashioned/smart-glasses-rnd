@@ -2573,3 +2573,103 @@ def test_family_note_acknowledgement_is_not_duplicated_as_schedule_fact(
     assert [f["fact_key"] for f in facts] == ["친구_만남"]
     assert storage.list_family_notes(include_delivered=False) == []
     assert len(storage.get_recent_session_memories(limit=5)) == 1
+
+
+def test_memory_facts_filter_before_limit_event_date_search_and_pagination(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    client = TestClient(main.app)
+
+    sid = client.post("/v1/sessions").json()["session_id"]
+    facts_payload = [
+        {
+            "category": "schedule",
+            "fact_key": f"약속_{idx}",
+            "content": f"12월 23일 일정 {idx}",
+            "status": "예정",
+            "event_at": "2026-12-23",
+            "place": "복지관" if idx == 0 else None,
+        }
+        for idx in range(20)
+    ]
+    facts_payload.append(
+        {
+            "category": "meal",
+            "fact_key": "점심_식사",
+            "content": "12월 20일 점심에 된장찌개를 드심",
+            "status": "완료",
+            "event_at": "2026-12-20T12:30",
+        }
+    )
+    storage.upsert_memory_facts(sid, facts_payload)
+
+    # 21번째 식사 기록이 기본 LIMIT 20 전에 필터되어 조회되는지 확인
+    meal_res = client.get("/v1/memory-facts?category=meal").json()
+    assert meal_res["total"] == 1
+    assert meal_res["has_more"] is False
+    assert [f["fact_key"] for f in meal_res["facts"]] == ["점심_식사"]
+
+    # 수정일(updated_at)이 오늘이어도 예정일(event_at) 기준으로 기간 조회
+    today_res = client.get("/v1/memory-facts?date_from=2026-12-22&date_to=2026-12-22").json()
+    assert today_res["total"] == 0
+    tomorrow_res = client.get("/v1/memory-facts?date_from=2026-12-23&date_to=2026-12-23").json()
+    assert tomorrow_res["total"] == 20
+
+    # 검색어 q가 place / content 에 대해 페이지 제한 전에 적용되는지 확인
+    place_res = client.get("/v1/memory-facts?q=복지관").json()
+    assert [f["fact_key"] for f in place_res["facts"]] == ["약속_0"]
+
+    # 페이지네이션 중복·누락 없음
+    page1 = client.get("/v1/memory-facts?date_from=2026-12-23&date_to=2026-12-23&limit=12&offset=0").json()
+    page2 = client.get("/v1/memory-facts?date_from=2026-12-23&date_to=2026-12-23&limit=12&offset=12").json()
+    assert page1["total"] == 20 and page1["has_more"] is True
+    assert page2["total"] == 20 and page2["has_more"] is False
+    ids1 = {f["fact_id"] for f in page1["facts"]}
+    ids2 = {f["fact_id"] for f in page2["facts"]}
+    assert ids1.isdisjoint(ids2) and len(ids1 | ids2) == 20
+
+    assert client.get("/v1/memory-facts?date_from=2026-13-01").status_code == 422
+
+
+def test_sessions_query_uses_kst_date_search_and_pagination(tmp_path, monkeypatch):
+    db = tmp_path / "test.db"
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(db))
+    client = TestClient(main.app)
+
+    s1 = storage.create_session(db)["session_id"]
+    s2 = storage.create_session(db)["session_id"]
+    s3 = storage.create_session(db)["session_id"]
+    with sqlite3.connect(db) as conn:
+        # 2026-12-22 15:30 UTC == 2026-12-23 00:30 KST
+        conn.execute(
+            "UPDATE sessions SET started_at = ?, summary = ? WHERE id = ?",
+            ("2026-12-22T15:30:00+00:00", "자정 넘겨 산책 이야기", s1),
+        )
+        # 2026-12-22 14:30 UTC == 2026-12-22 23:30 KST
+        conn.execute(
+            "UPDATE sessions SET started_at = ?, summary = ? WHERE id = ?",
+            ("2026-12-22T14:30:00+00:00", "저녁 식사 이야기", s2),
+        )
+        conn.execute(
+            "UPDATE sessions SET started_at = ?, summary = ? WHERE id = ?",
+            ("2026-12-21T03:00:00+00:00", "어제 산책 이야기", s3),
+        )
+        conn.commit()
+
+    kst_23 = client.get("/v1/sessions?date_from=2026-12-23&date_to=2026-12-23").json()
+    assert [s["session_id"] for s in kst_23["sessions"]] == [s1]
+    kst_22 = client.get("/v1/sessions?date_from=2026-12-22&date_to=2026-12-22").json()
+    assert [s["session_id"] for s in kst_22["sessions"]] == [s2]
+
+    search_res = client.get("/v1/sessions?q=산책").json()
+    assert [s["session_id"] for s in search_res["sessions"]] == [s1, s3]
+
+    p1 = client.get("/v1/sessions?limit=2&offset=0").json()
+    p2 = client.get("/v1/sessions?limit=2&offset=2").json()
+    assert p1["total"] == 3 and p1["has_more"] is True
+    assert p2["total"] == 3 and p2["has_more"] is False
+    assert [s["session_id"] for s in p1["sessions"]] == [s1, s2]
+    assert [s["session_id"] for s in p2["sessions"]] == [s3]
+
+    assert client.get("/v1/sessions?date_to=bad-date").status_code == 422
