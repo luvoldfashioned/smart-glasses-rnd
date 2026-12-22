@@ -254,8 +254,9 @@ def _build_returning_greeting_guidance(
 
     priority_guide = (
         "첫 인사 한 문장에 여러 용건을 한꺼번에 몰아넣지 말고, "
-        "[가족이 남긴 메모]가 있으면 가장 먼저 전하고, 없을 때만 임박 일정·현재 루틴·직전 대화 화제 중 가장 적절한 1가지만 꺼내세요. "
-        "나머지 화제나 예정 루틴은 대화가 이어질 때 한 턴에 하나씩 자연스럽게 풀어내세요."
+        "[먼저 전할 가족 소식]이 있으면 첫인사에서 그 1건을 가장 먼저 전하고, "
+        "없을 때만 임박 일정·현재 루틴·[가족이 남긴 메모]·직전 대화 화제 중 가장 적절한 1가지만 꺼내세요. "
+        "나머지 소식이나 예정 루틴은 대화가 이어질 때 한 턴에 하나씩 자연스럽게 풀어내세요."
     )
     return f"[첫 인사 방향]\n{timing_tone}\n{priority_guide}"
 
@@ -393,16 +394,37 @@ def build_live_system_instruction(
             "오늘 해야 할 일처럼 재촉하거나 첫 인사에서 먼저 꺼내지 말고, 어르신이 내일 일정·할 일을 물으실 때 함께 안내하세요."
         )
     if family_notes:
-        note_lines = "\n".join(
-            f"{index}. ({_format_family_note_speaker(note.get('author'))}) {note['content']}"
-            for index, note in enumerate(family_notes, start=1)
+        priority_notes = [note for note in family_notes if note.get("is_priority")]
+        remaining_notes = (
+            priority_notes[1:]
+            + [note for note in family_notes if not note.get("is_priority")]
         )
-        base = (
-            f"{base}\n\n"
-            f"[가족이 남긴 메모]\n아직 어르신께 전달하지 않은 가족의 소식입니다.\n{note_lines}\n"
-            "'메모를 남기셨어요' 같은 딱딱한 표현 대신 작성자 호칭과 적힌 사실만 자연스러운 간접화법으로 전해 주세요. "
-            "이전 대화 기억이나 [중요 기억·일정]의 세부 정보(일시·장소·대상 등)를 가족이 말한 것처럼 합치거나, 메모에 없는 내용을 추측해 덧붙이지 마세요."
-        )
+        if priority_notes:
+            lead = priority_notes[0]
+            lead_line = f"1. ({_format_family_note_speaker(lead.get('author'))}) {lead['content']}"
+            base = (
+                f"{base}\n\n"
+                f"[먼저 전할 가족 소식]\n보호자가 가장 먼저 전해 달라고 표시한 소식 1건입니다.\n{lead_line}\n"
+                "첫 만남이든 재방문이든 첫인사에서 이 소식 1건을 가장 먼저 자연스러운 간접화법으로 전해 주세요. "
+                "'메모를 남기셨어요' 같은 딱딱한 표현은 피하고, 적힌 사실만 전하며 없는 내용을 추측해 덧붙이지 마세요."
+            )
+        if remaining_notes:
+            note_lines = "\n".join(
+                f"{index}. ({_format_family_note_speaker(note.get('author'))}) {note['content']}"
+                for index, note in enumerate(remaining_notes, start=1)
+            )
+            delivery_guide = (
+                "첫인사에 한꺼번에 몰아 말하지 말고, 대화가 이어질 때 자연스러운 틈에 하나씩 전해 주세요. "
+                if priority_notes
+                else ""
+            )
+            base = (
+                f"{base}\n\n"
+                f"[가족이 남긴 메모]\n아직 어르신께 전달하지 않은 가족의 소식입니다.\n{note_lines}\n"
+                f"{delivery_guide}"
+                "'메모를 남기셨어요' 같은 딱딱한 표현 대신 작성자 호칭과 적힌 사실만 자연스러운 간접화법으로 전해 주세요. "
+                "이전 대화 기억이나 [중요 기억·일정]의 세부 정보(일시·장소·대상 등)를 가족이 말한 것처럼 합치거나, 메모에 없는 내용을 추측해 덧붙이지 마세요."
+            )
     return base
 
 

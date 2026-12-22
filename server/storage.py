@@ -138,11 +138,20 @@ def init_db(db_path: Path | None = None) -> None:
                 id TEXT PRIMARY KEY,
                 author TEXT NOT NULL DEFAULT '가족',
                 content TEXT NOT NULL,
+                is_priority INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL,
                 delivered_at TEXT
             )
             """
         )
+        note_columns = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(family_notes)").fetchall()
+        }
+        if "is_priority" not in note_columns:
+            conn.execute(
+                "ALTER TABLE family_notes ADD COLUMN is_priority INTEGER NOT NULL DEFAULT 0"
+            )
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS memory_facts (
@@ -387,23 +396,37 @@ def exclude_sessions_from_memory(session_ids: list[str], db_path: Path | None = 
     return cursor.rowcount
 
 
+def _row_to_family_note(row: sqlite3.Row) -> dict:
+    return {
+        "note_id": row["note_id"],
+        "author": row["author"],
+        "content": row["content"],
+        "is_priority": bool(row["is_priority"]),
+        "created_at": row["created_at"],
+        "delivered_at": row["delivered_at"],
+    }
+
+
 def create_family_note(
     content: str,
     author: str = "가족",
+    is_priority: bool = False,
     db_path: Path | None = None,
 ) -> dict:
     init_db(db_path)
     note_id = str(uuid4())
     created_at = datetime.now(timezone.utc).isoformat()
+    priority_flag = 1 if is_priority else 0
     with closing(_connect(db_path)) as conn, conn:
         conn.execute(
-            "INSERT INTO family_notes (id, author, content, created_at) VALUES (?, ?, ?, ?)",
-            (note_id, author, content, created_at),
+            "INSERT INTO family_notes (id, author, content, is_priority, created_at) VALUES (?, ?, ?, ?, ?)",
+            (note_id, author, content, priority_flag, created_at),
         )
     return {
         "note_id": note_id,
         "author": author,
         "content": content,
+        "is_priority": bool(priority_flag),
         "created_at": created_at,
         "delivered_at": None,
     }
@@ -419,14 +442,35 @@ def list_family_notes(
     with closing(_connect(db_path)) as conn:
         rows = conn.execute(
             f"""
-            SELECT id AS note_id, author, content, created_at, delivered_at
+            SELECT id AS note_id, author, content, is_priority, created_at, delivered_at
             FROM family_notes
             {where_clause}ORDER BY created_at DESC
             LIMIT ?
             """,
             (limit,),
         ).fetchall()
-    return [dict(row) for row in rows]
+    return [_row_to_family_note(row) for row in rows]
+
+
+def list_live_family_notes(
+    limit: int = 3,
+    db_path: Path | None = None,
+) -> list[dict]:
+    init_db(db_path)
+    with closing(_connect(db_path)) as conn:
+        rows = conn.execute(
+            """
+            SELECT id AS note_id, author, content, is_priority, created_at, delivered_at
+            FROM family_notes
+            WHERE delivered_at IS NULL
+            ORDER BY is_priority DESC,
+                     CASE WHEN is_priority = 1 THEN created_at END ASC,
+                     CASE WHEN is_priority = 0 THEN created_at END DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+    return [_row_to_family_note(row) for row in rows]
 
 
 def list_pending_family_notes_by_ids(
@@ -445,14 +489,16 @@ def list_pending_family_notes_by_ids(
     with closing(_connect(db_path)) as conn:
         rows = conn.execute(
             f"""
-            SELECT id AS note_id, author, content, created_at, delivered_at
+            SELECT id AS note_id, author, content, is_priority, created_at, delivered_at
             FROM family_notes
             WHERE delivered_at IS NULL AND id IN ({placeholders})
-            ORDER BY created_at DESC
+            ORDER BY is_priority DESC,
+                     CASE WHEN is_priority = 1 THEN created_at END ASC,
+                     CASE WHEN is_priority = 0 THEN created_at END DESC
             """,
             tuple(cleaned_ids),
         ).fetchall()
-    return [dict(row) for row in rows]
+    return [_row_to_family_note(row) for row in rows]
 
 
 def delete_family_note(note_id: str, db_path: Path | None = None) -> bool:
@@ -505,7 +551,9 @@ def mark_family_notes_delivered_before(
                     SELECT id
                     FROM family_notes
                     WHERE delivered_at IS NULL AND created_at <= ?
-                    ORDER BY created_at DESC
+                    ORDER BY is_priority DESC,
+                             CASE WHEN is_priority = 1 THEN created_at END ASC,
+                             CASE WHEN is_priority = 0 THEN created_at END DESC
                     LIMIT ?
                 )
                 """,
@@ -728,10 +776,10 @@ def reset_family_note_delivery(note_id: str, db_path: Path | None = None) -> dic
         if cursor.rowcount == 0:
             return None
         row = conn.execute(
-            "SELECT id AS note_id, author, content, created_at, delivered_at FROM family_notes WHERE id = ?",
+            "SELECT id AS note_id, author, content, is_priority, created_at, delivered_at FROM family_notes WHERE id = ?",
             (note_id,),
         ).fetchone()
-    return dict(row) if row is not None else None
+    return _row_to_family_note(row) if row is not None else None
 
 
 def update_memory_fact(

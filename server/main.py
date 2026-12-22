@@ -189,6 +189,7 @@ class CompleteSessionRequest(BaseModel):
 class FamilyNoteCreateRequest(BaseModel):
     content: str
     author: str = "가족"
+    is_priority: bool = False
 
 
 class MemoryFactUpdateRequest(BaseModel):
@@ -555,7 +556,11 @@ def create_family_note(request: FamilyNoteCreateRequest):
     if not content:
         raise HTTPException(status_code=422, detail="content must not be empty.")
     author = request.author.strip() or "가족"
-    return storage.create_family_note(content=content, author=author)
+    return storage.create_family_note(
+        content=content,
+        author=author,
+        is_priority=request.is_priority,
+    )
 
 
 @app.get("/v1/family-notes")
@@ -748,8 +753,7 @@ def create_live_token(
         raise HTTPException(status_code=503, detail="GEMINI_API_KEY is not configured.")
 
     now = datetime.now()
-    pending_notes = storage.list_family_notes(
-        include_delivered=False,
+    pending_notes = storage.list_live_family_notes(
         limit=LIVE_TOKEN_FAMILY_NOTE_LIMIT,
     )
     memory_facts = [
