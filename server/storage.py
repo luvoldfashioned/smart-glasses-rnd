@@ -327,6 +327,28 @@ def get_recent_session_memories(limit: int = 5, db_path: Path | None = None) -> 
     return [dict(row) for row in rows]
 
 
+def get_last_completed_user_session_ended_at(db_path: Path | None = None) -> str | None:
+    init_db(db_path)
+    with closing(_connect(db_path)) as conn:
+        row = conn.execute(
+            """
+            SELECT s.ended_at
+            FROM sessions s
+            WHERE s.ended_at IS NOT NULL
+              AND EXISTS (
+                  SELECT 1
+                  FROM turns t
+                  WHERE t.session_id = s.id
+                    AND t.turn_no > 0
+                    AND TRIM(t.user_text) != ''
+              )
+            ORDER BY s.ended_at DESC
+            LIMIT 1
+            """
+        ).fetchone()
+    return row["ended_at"] if row is not None else None
+
+
 def list_active_memory_sessions(limit: int = 10, db_path: Path | None = None) -> list[dict]:
     init_db(db_path)
     with closing(_connect(db_path)) as conn:

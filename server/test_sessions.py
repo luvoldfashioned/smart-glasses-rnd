@@ -2047,3 +2047,83 @@ def test_same_day_concrete_schedule_key_updates_in_place_while_different_day_spl
     facts_diff_day = storage.list_memory_facts(category="schedule")
     assert len(facts_diff_day) == 2
     assert "'루틴', '보호자님이 설정해 주신'" in prompts.LIVE_COMPANION_SYSTEM_PROMPT
+
+
+def test_returning_visit_separated_from_excluded_summaries(tmp_path, monkeypatch):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
+    client = TestClient(main.app)
+
+    captured = {}
+
+    class FakeAuthTokens:
+        def create(self, config):
+            captured["config"] = config
+            return SimpleNamespace(name="auth_tokens/fake-token")
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.auth_tokens = FakeAuthTokens()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(main.genai, "Client", FakeClient)
+    monkeypatch.setattr(main, "_get_current_weather_summary", lambda *args, **kwargs: None)
+
+    # 1. 최초 방문 → 첫 만남 안내
+    client.post("/v1/live-tokens")
+    inst1 = captured["config"].live_connect_constraints.config.system_instruction
+    assert "아직 이전 대화 기록이 없습니다" in inst1
+
+    # 2. 첫인사만 종료한 세션(user_text 비어 있음) → 첫 만남 안내 유지
+    s_greet = storage.create_session()["session_id"]
+    storage.upsert_turn(s_greet, 0, "", "안녕하세요 어르신.")
+    storage.complete_session(s_greet, "")
+    client.post("/v1/live-tokens")
+    inst2 = captured["config"].live_connect_constraints.config.system_instruction
+    assert "아직 이전 대화 기록이 없습니다" in inst2
+
+    # 3. 실제 사용자 발화가 있는 세션 1건이 memory_excluded=1 + 친구_만남 일정 1건
+    s_excluded = storage.create_session()["session_id"]
+    storage.upsert_turn(s_excluded, 1, "내일 친구 만나기로 했어.", "좋으시겠어요.")
+    storage.complete_session(s_excluded, "비밀 제외 요약 문장입니다.")
+    storage.exclude_sessions_from_memory([s_excluded])
+    storage.upsert_memory_facts(
+        s_excluded,
+        [
+            {
+                "category": "schedule",
+                "fact_key": "친구_만남",
+                "content": "12월 23일 친구 만남 예정",
+                "status": "예정",
+                "event_at": "2026-12-23",
+            }
+        ],
+    )
+
+    client.post("/v1/live-tokens")
+    inst3 = captured["config"].live_connect_constraints.config.system_instruction
+    assert "아직 이전 대화 기록이 없습니다" not in inst3
+    assert "[첫 인사 방향]" in inst3
+    assert "비밀 제외 요약 문장입니다." not in inst3
+    assert "친구 만남" in inst3
+
+    # 4. 과거 허용 요약(이틀 전) + 최신 제외 세션(방금 전) → 과거 요약은 유지하되 인사는 최신 유효 시각 기준
+    now = datetime(2026, 12, 22, 16, 0)
+    inst4 = prompts.build_live_system_instruction(
+        summaries=[
+            {
+                "summary": "이틀 전 산책 이야기를 하셨습니다.",
+                "started_at": "2026-12-20T10:00:00",
+                "ended_at": "2026-12-20T10:15:00",
+            }
+        ],
+        current_time=now,
+        last_interaction_at="2026-12-22T15:55:00",
+    )
+    assert "이틀 전 산책 이야기를 하셨습니다." in inst4
+    assert "금방 다시 오셨네요" in inst4

@@ -760,6 +760,7 @@ def create_live_token(
     due_routines = storage.list_due_routines(now)
     upcoming_routines = storage.list_upcoming_today_routines(now)
     tomorrow_routines = storage.list_tomorrow_routines(now)
+    last_interaction_at = storage.get_last_completed_user_session_ended_at()
     system_instruction = build_live_system_instruction(
         storage.get_recent_session_memories(limit=5),
         family_notes=pending_notes,
@@ -769,6 +770,7 @@ def create_live_token(
         due_routines=due_routines,
         upcoming_routines=upcoming_routines,
         tomorrow_routines=tomorrow_routines,
+        last_interaction_at=last_interaction_at,
     )
 
     try:
