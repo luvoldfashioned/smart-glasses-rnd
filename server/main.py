@@ -249,6 +249,20 @@ def _is_duplicate_active_routine_schedule(
     return True
 
 
+def _is_duplicate_family_note_schedule(
+    fact, note_alias_to_id: dict[str, str]
+) -> bool:
+    if fact.category != "schedule" or fact.note_relation != "note_acknowledgement":
+        return False
+    raw_note_id = (fact.related_note_id or "").strip()
+    if not raw_note_id:
+        return False
+    return (
+        raw_note_id in note_alias_to_id
+        or raw_note_id in note_alias_to_id.values()
+    )
+
+
 def _fallback_summary(turns: list[dict]) -> str:
     for turn in reversed(turns):
         if turn.get("turn_no", 0) <= 0:
@@ -342,6 +356,8 @@ def _analyze_turns(
             for fact in parsed.facts:
                 if _is_duplicate_active_routine_schedule(fact, active_routines_by_id):
                     continue
+                if _is_duplicate_family_note_schedule(fact, note_alias_to_id):
+                    continue
                 if fact.category == "schedule" and not _is_valid_schedule_evidence(
                     fact, turns_by_no
                 ):
@@ -353,6 +369,8 @@ def _analyze_turns(
                         "evidence_turn",
                         "related_routine_id",
                         "routine_relation",
+                        "related_note_id",
+                        "note_relation",
                     }
                 )
                 facts.append(fact_dict)

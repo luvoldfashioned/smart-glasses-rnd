@@ -2516,3 +2516,60 @@ def test_analyze_turns_maps_short_family_note_alias_back_to_uuid(tmp_path, monke
 
     pending_ids = [n["note_id"] for n in storage.list_family_notes(include_delivered=False)]
     assert pending_ids == [n2["note_id"]]
+
+
+def test_family_note_acknowledgement_is_not_duplicated_as_schedule_fact(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
+    client = TestClient(main.app)
+
+    n1 = client.post(
+        "/v1/family-notes",
+        json={"author": "딸", "content": "오늘 저녁 여섯시에 전화드릴게요", "is_priority": True},
+    ).json()
+
+    class FakeModels:
+        def generate_content(self, **kwargs):
+            return SimpleNamespace(
+                text=(
+                    '{"summary":"딸이 오늘 저녁 6시에 전화하기로 한 소식을 확인함.",'
+                    '"facts":['
+                    '{"category":"schedule","fact_key":"딸_전화_통화","content":"12월 22일 오후 6시 딸 전화","evidence_turn":1,"evidence_kind":"confirmation","status":"예정","event_at":"2026-12-22T18:00","related_note_id":"N1","note_relation":"note_acknowledgement"},'
+                    '{"category":"schedule","fact_key":"친구_만남","content":"12월 23일 친구 만남","evidence_turn":1,"evidence_kind":"statement","status":"예정","event_at":"2026-12-23","related_note_id":"N1","note_relation":"user_followup"}'
+                    '],'
+                    '"completed_routine_ids":[],"delivered_note_ids":["N1"]}'
+                )
+            )
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.models = FakeModels()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(main.genai, "Client", FakeClient)
+
+    sid = client.post("/v1/sessions").json()["session_id"]
+    storage.upsert_turn(
+        sid,
+        0,
+        "",
+        "어르신, 금방 다시 뵙네요. 오늘 저녁 여섯 시에 따님께서 전화드린다고 하셨어요.",
+    )
+    storage.upsert_turn(sid, 1, "알았어. 내일은 친구 만나러 갈 거야.", "좋으시겠어요.")
+
+    res = client.post(
+        f"/v1/sessions/{sid}/complete",
+        json={"delivered_note_ids": [n1["note_id"]]},
+    )
+    assert res.status_code == 200
+    facts = client.get("/v1/memory-facts").json()["facts"]
+    assert [f["fact_key"] for f in facts] == ["친구_만남"]
+    assert storage.list_family_notes(include_delivered=False) == []
+    assert len(storage.get_recent_session_memories(limit=5)) == 1

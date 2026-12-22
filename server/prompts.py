@@ -57,7 +57,7 @@ SESSION_ANALYSIS_SYSTEM_PROMPT = (
     "요약(summary)과 facts의 content를 작성할 때는 기준 날짜를 바탕으로 '오늘·내일·모레' 같은 상대 시간 표현 대신 '12월 17일', '12월 18일 오후 3시'처럼 절대 날짜로 바꿔 기록하세요. "
     "오늘 미완료 루틴 목록이 함께 제공된 경우, 대화에서 어르신이 해당 루틴을 오늘 이미 마쳤다고 분명히 확인한 항목만 그 ID를 completed_routine_ids에 포함하세요. "
     "등록된 활성 루틴 목록이 함께 제공된 경우, 기존 루틴의 단순 확인·언급은 related_routine_id와 routine_relation='routine_mention'으로 표시하고 일반 일정으로 중복 추출하지 마세요. 요일·장소·동행이 다른 별도 약속이나 취소·변경은 routine_relation='routine_exception' 또는 'none'으로 구분하세요. "
-    "이번 대화에 주입된 미전달 가족 메모 목록이 함께 제공된 경우, 첫인사(첫인사 - 말벗)를 포함한 말벗 발화에서 어르신께 핵심 내용을 실제로 전한 메모의 ID(예: N1)만 delivered_note_ids에 포함하세요. 호칭 변환(딸→따님, 아들→아드님)이나 간접화법으로 풀어 말한 경우도 전달로 보며, 말벗이 언급하지 않은 메모는 포함하지 마세요."
+    "이번 대화에 주입된 미전달 가족 메모 목록이 함께 제공된 경우, 첫인사(첫인사 - 말벗)를 포함한 말벗 발화에서 어르신께 핵심 내용을 실제로 전한 메모의 ID(예: N1)만 delivered_note_ids에 포함하세요. 호칭 변환(딸→따님, 아들→아드님)이나 간접화법으로 풀어 말한 경우도 전달로 보며, 말벗이 언급하지 않은 메모는 포함하지 마세요. 또한 주입된 가족 메모 소식을 어르신이 단순히 듣고 수락·감사만 한 발화는 일정(facts)으로 중복 추출하지 말고, 부득이하게 후보에 넣을 때는 related_note_id(예: N1)와 note_relation='note_acknowledgement'로 표시하세요. 어르신이 시간·장소를 바꾸거나 새 계획을 덧붙인 경우에만 note_relation='user_followup'으로 구분하세요."
 )
 
 FACT_CATEGORY_LABELS = {
@@ -98,6 +98,14 @@ class ExtractedFact(BaseModel):
     routine_relation: Literal["none", "routine_mention", "routine_exception"] | None = Field(
         default=None,
         description="등록 루틴과의 관계 (none=무관, routine_mention=단순 확인·언급, routine_exception=취소·변경·별도 약속)",
+    )
+    related_note_id: str | None = Field(
+        default=None,
+        description="관련 있는 주입 가족 메모 별칭(예: N1). 없으면 null",
+    )
+    note_relation: Literal["none", "note_acknowledgement", "user_followup"] | None = Field(
+        default=None,
+        description="주입 가족 메모와의 관계 (none=무관, note_acknowledgement=단순 수락·확인, user_followup=변경·새 후속 계획)",
     )
 
 
