@@ -24,3 +24,6 @@ docs/
 # os
 .DS_Store
 Thumbs.db
+
+# editor
+.vscode/
