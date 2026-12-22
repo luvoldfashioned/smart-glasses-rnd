@@ -215,11 +215,11 @@ class RoutineUpdateRequest(BaseModel):
 
 def _fallback_summary(turns: list[dict]) -> str:
     for turn in reversed(turns):
+        if turn.get("turn_no", 0) <= 0:
+            continue
         user_text = (turn.get("user_text") or "").strip()
-        assistant_text = (turn.get("assistant_text") or "").strip()
-        candidate = user_text or assistant_text
-        if candidate:
-            return candidate[:120]
+        if user_text:
+            return user_text[:120]
     return ""
 
 
@@ -228,12 +228,12 @@ def _analyze_turns(
     existing_keys: list[str] | None = None,
     pending_routines: list[dict] | None = None,
     injected_notes: list[dict] | None = None,
-) -> tuple[str, list[dict], list[str], list[str] | None]:
+) -> tuple[str, list[dict], list[str], list[str] | None, bool]:
     if not turns:
-        return "", [], [], None
+        return "", [], [], None, False
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key or api_key == "your_api_key_here":
-        return _fallback_summary(turns), [], [], None
+        return _fallback_summary(turns), [], [], None, False
 
     now = datetime.now()
     context_lines = [f"기준 날짜: {now.strftime('%Y-%m-%d')} ({WEEKDAY_LABELS_KO[now.weekday()]}요일)"]
@@ -285,17 +285,22 @@ def _analyze_turns(
                 line for t in turns
                 if t["turn_no"] > 0 and (line := (t.get("user_text") or "").strip())
             }
-            facts = [
-                fact.model_dump(exclude={"user_evidence"})
-                for fact in parsed.facts
-                if fact.category != "schedule"
-                or (fact.user_evidence and fact.user_evidence.strip() in user_lines)
-            ]
+            facts = []
+            has_rejected_schedule = False
+            for fact in parsed.facts:
+                has_evidence = bool(
+                    fact.user_evidence and fact.user_evidence.strip() in user_lines
+                )
+                if fact.category == "schedule" and not has_evidence:
+                    has_rejected_schedule = True
+                    continue
+                facts.append(fact.model_dump(exclude={"user_evidence"}))
             return (
                 summary,
                 facts,
                 parsed.completed_routine_ids,
                 parsed.delivered_note_ids,
+                has_rejected_schedule,
             )
         except (errors.APIError, RequestError, ValueError) as exc:
             code = getattr(exc, "code", None)
@@ -307,7 +312,7 @@ def _analyze_turns(
             )
             if attempt == 0:
                 time.sleep(0.5)
-    return _fallback_summary(turns), [], [], None
+    return _fallback_summary(turns), [], [], None, False
 
 
 def _find_related_session_ids_to_exclude(
@@ -406,6 +411,7 @@ def complete_session(session_id: str, request: CompleteSessionRequest | None = N
         pending_routine_ids: set[str] = set()
         injected_notes: list[dict] = []
         verified_delivered_note_ids: list[str] | None = None
+        has_rejected_schedule = False
     else:
         existing_keys = [fact["fact_key"] for fact in storage.list_memory_facts(limit=20)]
         pending_routines = storage.list_today_pending_routines(now.date())
@@ -415,13 +421,21 @@ def complete_session(session_id: str, request: CompleteSessionRequest | None = N
             if request is not None and request.delivered_note_ids is not None
             else []
         )
-        summary, extracted_facts, completed_routine_ids, verified_delivered_note_ids = _analyze_turns(
+        (
+            summary,
+            extracted_facts,
+            completed_routine_ids,
+            verified_delivered_note_ids,
+            has_rejected_schedule,
+        ) = _analyze_turns(
             session["turns"],
             existing_keys=existing_keys,
             pending_routines=pending_routines,
             injected_notes=injected_notes,
         )
     result = storage.complete_session(session_id, summary)
+    if has_rejected_schedule:
+        storage.exclude_sessions_from_memory([session_id])
     saved_facts = (
         storage.upsert_memory_facts(session_id, extracted_facts)
         if extracted_facts

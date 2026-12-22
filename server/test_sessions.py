@@ -1692,3 +1692,83 @@ def test_live_token_injects_tomorrow_routines_separately(tmp_path, monkeypatch):
     assert "저녁 산책" in upcoming_section
     assert "금요 스트레칭" not in upcoming_section
     assert "금요 스트레칭" in tomorrow_section
+
+
+def test_rejected_schedule_in_summary_falls_back_and_is_not_reinjected(tmp_path, monkeypatch):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
+    client = TestClient(main.app)
+
+    session_id = client.post("/v1/sessions").json()["session_id"]
+    client.put(
+        f"/v1/sessions/{session_id}/turns/1",
+        json={
+            "user_text": "요즘 추워요.",
+            "assistant_text": "내일 치과에 가세요.",
+        },
+    )
+
+    fake_json = (
+        '{"summary":"치과 예약 예정",'
+        '"facts":[{"category":"schedule","fact_key":"치과_예약",'
+        '"content":"치과에 방문","status":"예정",'
+        '"user_evidence":"내일 치과에 가세요."}]}'
+    )
+
+    class FakeModels:
+        def generate_content(self, **kwargs):
+            return SimpleNamespace(text=fake_json)
+
+    class FakeAuthTokens:
+        def create(self, config):
+            captured["config"] = config
+            return SimpleNamespace(name="auth_tokens/fake-token")
+
+    captured = {}
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.models = FakeModels()
+            self.auth_tokens = FakeAuthTokens()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(main.genai, "Client", FakeClient)
+    monkeypatch.setattr(main, "_get_current_weather_summary", lambda *args, **kwargs: None)
+
+    completed = client.post(f"/v1/sessions/{session_id}/complete").json()
+    assert completed["facts"] == []
+    assert storage.get_recent_session_memories() == []
+    saved = client.get(f"/v1/sessions/{session_id}").json()
+    assert len(saved["turns"]) == 1
+
+    res = client.post("/v1/live-tokens")
+    assert res.status_code == 200
+    instruction = captured["config"].live_connect_constraints.config.system_instruction
+    assert "치과" not in instruction
+
+
+def test_fallback_summary_never_uses_assistant_only_text(tmp_path, monkeypatch):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    client = TestClient(main.app)
+
+    session_id = client.post("/v1/sessions").json()["session_id"]
+    client.put(
+        f"/v1/sessions/{session_id}/turns/0",
+        json={"user_text": "", "assistant_text": "어르신 안녕하세요."},
+    )
+    client.put(
+        f"/v1/sessions/{session_id}/turns/1",
+        json={"user_text": "", "assistant_text": "내일 도예 모임이 있어요."},
+    )
+
+    completed = client.post(f"/v1/sessions/{session_id}/complete").json()
+    assert completed["summary"] == ""
+    assert storage.get_recent_session_memories() == []
+    saved = client.get(f"/v1/sessions/{session_id}").json()
+    assert len(saved["turns"]) == 2
