@@ -528,6 +528,51 @@ _RELATIVE_SCHEDULE_KEY_RE = re.compile(
 )
 
 
+def _schedule_target(
+    conn: sqlite3.Connection, key: str, when: str | None, place: str | None, kind: str | None,
+) -> tuple[str, str | None] | None:
+    # Include previously split keys even if the original row has since been deleted.
+    prefix = key + "_"
+    rows = conn.execute(
+        """SELECT fact_key, event_at, place FROM memory_facts
+           WHERE category = 'schedule' AND
+             (fact_key = ? OR substr(fact_key, 1, length(?)) = ?)""",
+        (key, prefix, prefix),
+    ).fetchall()
+    rows = [
+        row for row in rows
+        if row["fact_key"] == key
+        or re.fullmatch(r"[0-9a-f]{6}", row["fact_key"][len(prefix):])
+    ]
+    if not rows:
+        return key, when
+    if _RELATIVE_SCHEDULE_KEY_RE.search(key):
+        return f"{key}_{uuid4().hex[:6]}", when
+    if kind is None:
+        # Legacy callers update a known key without an analysis classification.
+        return key, when
+
+    matches = []
+    for row in rows:
+        old = row["event_at"]
+        if when and old:
+            if when[:10] != old[:10]:
+                continue
+            if len(when) > 10 and len(old) > 10 and when != old:
+                continue
+        if place and row["place"] and place != row["place"]:
+            continue
+        matches.append(row)
+    if len(matches) == 1:
+        row = matches[0]
+        old = row["event_at"]
+        # A date-only reminder must not erase an already known time.
+        return row["fact_key"], old if old and when == old[:10] else when
+    if matches or kind == "confirmation":
+        return None
+    return f"{key}_{uuid4().hex[:6]}", when
+
+
 def upsert_memory_facts(
     session_id: str,
     facts: list[dict],
@@ -551,34 +596,10 @@ def upsert_memory_facts(
             if not category or not fact_key or not content:
                 continue
             if category == "schedule" and evidence_kind != "correction":
-                existing = conn.execute(
-                    "SELECT event_at FROM memory_facts WHERE category = ? AND fact_key = ?",
-                    (category, fact_key),
-                ).fetchone()
-                if existing is not None:
-                    existing_raw = (existing["event_at"] or "").strip()
-                    new_raw = (event_at or "").strip()
-                    existing_date = existing_raw[:10]
-                    new_date = new_raw[:10]
-                    existing_time = existing_raw[11:16] if len(existing_raw) >= 16 else ""
-                    new_time = new_raw[11:16] if len(new_raw) >= 16 else ""
-                    is_relative_key = _RELATIVE_SCHEDULE_KEY_RE.search(fact_key) is not None
-                    is_different_day = bool(
-                        existing_date and new_date and existing_date != new_date
-                    )
-                    is_different_time_same_day = bool(
-                        existing_date
-                        and new_date
-                        and existing_date == new_date
-                        and existing_time
-                        and new_time
-                        and existing_time != new_time
-                    )
-                    if is_relative_key or (
-                        evidence_kind == "statement"
-                        and (is_different_day or is_different_time_same_day)
-                    ):
-                        fact_key = f"{fact_key}_{uuid4().hex[:6]}"
+                target = _schedule_target(conn, fact_key, event_at, place, evidence_kind)
+                if target is None:
+                    continue
+                fact_key, event_at = target
             fact_id = str(uuid4())
             conn.execute(
                 """

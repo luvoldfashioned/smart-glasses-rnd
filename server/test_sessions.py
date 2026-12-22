@@ -2216,6 +2216,35 @@ def test_same_day_distinct_times_split_without_place_leak_while_correction_updat
     assert by_time_fix["2026-12-23T15:00"]["place"] is None
 
 
+def test_repeated_schedule_targets_split_row_without_overwriting_original(tmp_path):
+    db = tmp_path / "repeat.db"
+
+    def save(when, kind="statement", place=None):
+        sid = storage.create_session(db_path=db)["session_id"]
+        return storage.upsert_memory_facts(sid, [{
+            "category": "schedule", "fact_key": "병원_방문", "status": "예정",
+            "content": f"{when} 진료", "event_at": when, "place": place,
+            "evidence_kind": kind,
+        }], db_path=db)
+
+    morning = save("2026-12-23T09:00", place="가병원")[0]
+    assert save("2026-12-23", "confirmation")[0]["event_at"] == "2026-12-23T09:00"
+    afternoon = save("2026-12-23T15:00")[0]
+    for kind in ("confirmation", "statement"):
+        repeated = save("2026-12-23T15:00", kind, "나병원")
+        assert repeated[0]["fact_id"] == afternoon["fact_id"]
+    assert not save("2026-12-23", "confirmation")
+    assert not save("2026-12-23T16:00", "confirmation")
+    assert not save("2026-12-23T15:00", "confirmation", "가병원")
+    rows = storage.list_memory_facts(category="schedule", db_path=db)
+    assert {r["fact_id"]: (r["event_at"], r["place"]) for r in rows} == {
+        morning["fact_id"]: ("2026-12-23T09:00", "가병원"),
+        afternoon["fact_id"]: ("2026-12-23T15:00", "나병원"),
+    }
+    assert storage.delete_memory_fact(morning["fact_id"], db_path=db)
+    assert save("2026-12-23T15:00")[0]["fact_id"] == afternoon["fact_id"]
+
+
 def test_greeting_only_session_with_nonempty_summary_does_not_trigger_returning_greeting(
     tmp_path, monkeypatch
 ):
