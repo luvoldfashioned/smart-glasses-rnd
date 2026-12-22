@@ -244,7 +244,7 @@ def test_live_token_injects_pending_family_notes(tmp_path, monkeypatch):
     assert res.status_code == 200
     instruction = captured["config"].live_connect_constraints.config.system_instruction
     assert "[가족이 남긴 메모]" in instruction
-    assert "(아들) 금요일 저녁에 찾아뵐게요." in instruction
+    assert "(아드님) 금요일 저녁에 찾아뵐게요." in instruction
 
 
 def test_only_selected_family_notes_are_marked_delivered(tmp_path):
@@ -1618,11 +1618,10 @@ def test_live_prompt_includes_proactive_continuation_and_greeting_priority(tmp_p
     res = client.post("/v1/live-tokens")
     assert res.status_code == 200
     instruction = captured["config"].live_connect_constraints.config.system_instruction
-    assert "인삿말이나 덕담만으로 답변을 닫지 마세요" in instruction
-    assert "가벼운 질문이나 이야기 한 가지를 덧붙여" in instruction
+    assert "상대가 시작한 이야기에 먼저 공감하며 반응하세요" in instruction
+    assert "질문 없는 따뜻한 공감도 괜찮으며" in instruction
     assert "가장 적절한 1가지만 꺼내세요" in instruction
     assert "같은 새 일정에 대한 확인 질문은 한 번만" in instruction
-    assert "일정 내용과 날짜가 분명하면 그대로 받아들이세요" in instruction
     assert "확인된 일정이 없으면 없다고 안내하세요" in instruction
 
     weather_instruction = prompts.build_live_system_instruction(
@@ -2127,3 +2126,20 @@ def test_returning_visit_separated_from_excluded_summaries(tmp_path, monkeypatch
     )
     assert "이틀 전 산책 이야기를 하셨습니다." in inst4
     assert "금방 다시 오셨네요" in inst4
+
+
+def test_family_note_speaker_mapping_and_natural_prompt_rules():
+    assert "내일 예정된 스트레칭" not in prompts.LIVE_COMPANION_SYSTEM_PROMPT
+    instruction = prompts.build_live_system_instruction(
+        summaries=[],
+        family_notes=[
+            {"author": "딸", "content": "저녁 여섯 시에 전화드릴게요."},
+            {"author": "아들", "content": "주말에 들를게요."},
+            {"author": "민지", "content": "과일 보내드렸어요."},
+        ],
+    )
+    assert "저녁 여섯 시에 전화하신대요" not in instruction
+    assert "(따님) 저녁 여섯 시에 전화드릴게요." in instruction
+    assert "(아드님) 주말에 들를게요." in instruction
+    assert "(민지) 과일 보내드렸어요." in instruction
+    assert "자연스러운 간접화법으로 전해 주세요" in instruction
