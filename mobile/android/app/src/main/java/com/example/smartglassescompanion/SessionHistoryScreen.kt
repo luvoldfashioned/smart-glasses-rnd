@@ -18,6 +18,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,9 +31,12 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -112,6 +116,12 @@ internal fun SessionHistoryScreen(
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     var sessions by remember { mutableStateOf<List<SessionSummaryItem>?>(null) }
+    var selectedPeriod by remember { mutableStateOf(HistoryPeriodFilter.ALL) }
+    var searchInput by remember { mutableStateOf("") }
+    var appliedQuery by remember { mutableStateOf("") }
+    var sessionsTotal by remember { mutableStateOf(0) }
+    var sessionsHasMore by remember { mutableStateOf(false) }
+    var isLoadingMore by remember { mutableStateOf(false) }
     var selectedDetail by remember { mutableStateOf<SessionDetail?>(null) }
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -121,23 +131,42 @@ internal fun SessionHistoryScreen(
     var isDeleting by remember { mutableStateOf(false) }
     val selectionMode = selectedIds.isNotEmpty()
 
-    fun loadSessions() {
+    fun loadSessions(append: Boolean = false) {
         scope.launch {
-            isLoading = true
+            if (append) {
+                isLoadingMore = true
+            } else {
+                isLoading = true
+            }
             errorMessage = null
-            val loaded = fetchServerSessions()
+            val (dateFrom, dateTo) = resolvePeriodDateRange(selectedPeriod)
+            val offset = if (append) sessions.orEmpty().size else 0
+            val loaded = queryServerSessions(
+                limit = 20,
+                offset = offset,
+                dateFrom = dateFrom,
+                dateTo = dateTo,
+                query = appliedQuery,
+            )
             if (loaded == null) {
                 errorMessage = "이야기 목록을 불러오지 못했어요"
             } else {
-                sessions = loaded
+                sessions = if (append) {
+                    (sessions.orEmpty() + loaded.items).distinctBy { it.sessionId }
+                } else {
+                    loaded.items
+                }
+                sessionsTotal = loaded.total
+                sessionsHasMore = loaded.hasMore
             }
             isLoading = false
+            isLoadingMore = false
         }
     }
 
-    LaunchedEffect(refreshTick) {
+    LaunchedEffect(refreshTick, selectedPeriod, appliedQuery) {
         selectedIds = emptySet()
-        loadSessions()
+        loadSessions(append = false)
     }
 
     LaunchedEffect(selectedDetail != null) {
@@ -282,6 +311,86 @@ internal fun SessionHistoryScreen(
                                     .padding(horizontal = 8.dp, vertical = 4.dp),
                             )
                         }
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    HistoryPeriodFilter.entries.forEach { period ->
+                        val active = period == selectedPeriod
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = if (active) SsudamColors.SageTint else Color.Transparent,
+                            border = BorderStroke(
+                                1.dp,
+                                if (active) SsudamColors.SagePrimary else Color(0xFFE6E2D8),
+                            ),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .clickable { selectedPeriod = period },
+                        ) {
+                            Text(
+                                text = period.label,
+                                fontSize = 12.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                color = if (active) SsudamColors.SagePrimary else SsudamColors.TextSecondary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = searchInput,
+                        onValueChange = { searchInput = it.replace("\n", "") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                        placeholder = {
+                            Text(
+                                text = "대화 요약 검색",
+                                fontSize = 14.sp,
+                                color = SsudamColors.TextSecondary.copy(alpha = 0.5f),
+                            )
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = SsudamColors.SagePrimary,
+                            unfocusedBorderColor = SsudamColors.CardBorder,
+                            focusedTextColor = SsudamColors.TextPrimary,
+                            unfocusedTextColor = SsudamColors.TextPrimary,
+                        ),
+                    )
+                    HistoryPillButton(
+                        label = "검색",
+                        containerColor = SsudamColors.SagePrimary,
+                        contentColor = Color.White,
+                        onClick = { appliedQuery = searchInput.trim() },
+                    )
+                    if (appliedQuery.isNotEmpty() || searchInput.isNotEmpty()) {
+                        Text(
+                            text = "초기화",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = SsudamColors.TextSecondary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    searchInput = ""
+                                    appliedQuery = ""
+                                }
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                        )
                     }
                 }
             }
@@ -485,6 +594,25 @@ internal fun SessionHistoryScreen(
                                             color = SsudamColors.TextPrimary,
                                         )
                                     }
+                                }
+                            }
+                        }
+                        if (sessionsHasMore) {
+                            item(key = "sessions_load_more") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 4.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    HistoryPillButton(
+                                        label = if (isLoadingMore) "불러오는 중..." else "더 보기 (${sessions.orEmpty().size}/$sessionsTotal)",
+                                        containerColor = SsudamColors.CardSurface,
+                                        contentColor = SsudamColors.SagePrimary,
+                                        elevated = true,
+                                        enabled = !isLoadingMore,
+                                        onClick = { loadSessions(append = true) },
+                                    )
                                 }
                             }
                         }

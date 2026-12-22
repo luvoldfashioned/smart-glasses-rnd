@@ -163,10 +163,70 @@ internal suspend fun deleteServerSession(sessionId: String): Boolean {
     return executeJson("Delete session", request)
 }
 
-internal suspend fun fetchServerSessions(): List<SessionSummaryItem>? {
-    var result: List<SessionSummaryItem>? = null
+internal data class PagedResult<T>(
+    val items: List<T>,
+    val total: Int,
+    val hasMore: Boolean,
+)
+
+internal enum class HistoryPeriodFilter(val label: String) {
+    ALL("전체"),
+    TODAY("오늘"),
+    THIS_WEEK("이번 주"),
+    THIS_MONTH("이번 달"),
+}
+
+internal fun resolvePeriodDateRange(filter: HistoryPeriodFilter): Pair<String?, String?> {
+    if (filter == HistoryPeriodFilter.ALL) return null to null
+    val cal = Calendar.getInstance()
+    fun formatCal(c: Calendar): String = String.format(
+        "%04d-%02d-%02d",
+        c.get(Calendar.YEAR),
+        c.get(Calendar.MONTH) + 1,
+        c.get(Calendar.DAY_OF_MONTH),
+    )
+    return when (filter) {
+        HistoryPeriodFilter.ALL -> null to null
+        HistoryPeriodFilter.TODAY -> {
+            val today = formatCal(cal)
+            today to today
+        }
+        HistoryPeriodFilter.THIS_WEEK -> {
+            val start = cal.clone() as Calendar
+            start.firstDayOfWeek = Calendar.MONDAY
+            val dow = start.get(Calendar.DAY_OF_WEEK)
+            val diffToMonday = if (dow == Calendar.SUNDAY) -6 else Calendar.MONDAY - dow
+            start.add(Calendar.DAY_OF_MONTH, diffToMonday)
+            val end = start.clone() as Calendar
+            end.add(Calendar.DAY_OF_MONTH, 6)
+            formatCal(start) to formatCal(end)
+        }
+        HistoryPeriodFilter.THIS_MONTH -> {
+            val start = cal.clone() as Calendar
+            start.set(Calendar.DAY_OF_MONTH, 1)
+            val end = start.clone() as Calendar
+            end.set(Calendar.DAY_OF_MONTH, end.getActualMaximum(Calendar.DAY_OF_MONTH))
+            formatCal(start) to formatCal(end)
+        }
+    }
+}
+
+internal suspend fun queryServerSessions(
+    limit: Int = 20,
+    offset: Int = 0,
+    dateFrom: String? = null,
+    dateTo: String? = null,
+    query: String? = null,
+): PagedResult<SessionSummaryItem>? {
+    var result: PagedResult<SessionSummaryItem>? = null
+    val urlBuilder = "$SERVER_BASE_URL/v1/sessions".toHttpUrl().newBuilder()
+        .addQueryParameter("limit", limit.toString())
+        .addQueryParameter("offset", offset.toString())
+    if (!dateFrom.isNullOrBlank()) urlBuilder.addQueryParameter("date_from", dateFrom.trim())
+    if (!dateTo.isNullOrBlank()) urlBuilder.addQueryParameter("date_to", dateTo.trim())
+    if (!query.isNullOrBlank()) urlBuilder.addQueryParameter("q", query.trim())
     val request = Request.Builder()
-        .url("$SERVER_BASE_URL/v1/sessions")
+        .url(urlBuilder.build())
         .get()
         .build()
     executeJson("Fetch sessions", request) { json ->
@@ -186,10 +246,15 @@ internal suspend fun fetchServerSessions(): List<SessionSummaryItem>? {
                 )
             }
         }
-        result = list
+        val total = json.optInt("total", list.size)
+        val hasMore = json.optBoolean("has_more", false)
+        result = PagedResult(items = list, total = total, hasMore = hasMore)
     }
     return result
 }
+
+internal suspend fun fetchServerSessions(): List<SessionSummaryItem>? =
+    queryServerSessions()?.items
 
 internal suspend fun fetchServerSessionDetail(sessionId: String): SessionDetail? {
     var result: SessionDetail? = null
@@ -306,10 +371,24 @@ internal suspend fun deleteFamilyNote(noteId: String): Boolean {
     return executeJson("Delete family note", request)
 }
 
-internal suspend fun fetchMemoryFacts(): List<MemoryFactItem>? {
-    var result: List<MemoryFactItem>? = null
+internal suspend fun queryMemoryFacts(
+    category: String? = null,
+    limit: Int = 20,
+    offset: Int = 0,
+    dateFrom: String? = null,
+    dateTo: String? = null,
+    query: String? = null,
+): PagedResult<MemoryFactItem>? {
+    var result: PagedResult<MemoryFactItem>? = null
+    val urlBuilder = "$SERVER_BASE_URL/v1/memory-facts".toHttpUrl().newBuilder()
+        .addQueryParameter("limit", limit.toString())
+        .addQueryParameter("offset", offset.toString())
+    if (!category.isNullOrBlank()) urlBuilder.addQueryParameter("category", category.trim())
+    if (!dateFrom.isNullOrBlank()) urlBuilder.addQueryParameter("date_from", dateFrom.trim())
+    if (!dateTo.isNullOrBlank()) urlBuilder.addQueryParameter("date_to", dateTo.trim())
+    if (!query.isNullOrBlank()) urlBuilder.addQueryParameter("q", query.trim())
     val request = Request.Builder()
-        .url("$SERVER_BASE_URL/v1/memory-facts")
+        .url(urlBuilder.build())
         .get()
         .build()
     executeJson("Fetch memory facts", request) { json ->
@@ -321,10 +400,15 @@ internal suspend fun fetchMemoryFacts(): List<MemoryFactItem>? {
                 list.add(item.toMemoryFactItem())
             }
         }
-        result = list
+        val total = json.optInt("total", list.size)
+        val hasMore = json.optBoolean("has_more", false)
+        result = PagedResult(items = list, total = total, hasMore = hasMore)
     }
     return result
 }
+
+internal suspend fun fetchMemoryFacts(): List<MemoryFactItem>? =
+    queryMemoryFacts()?.items
 
 internal suspend fun updateMemoryFact(
     factId: String,
