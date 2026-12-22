@@ -1517,10 +1517,10 @@ def test_complete_session_marks_only_actually_spoken_injected_family_notes(tmp_p
     )
     assert completed.status_code == 200
     assert "절대 날짜" in prompts.SESSION_ANALYSIS_SYSTEM_PROMPT
-    assert n3["note_id"] in captured["contents"]
-    assert n2["note_id"] in captured["contents"]
-    assert n1["note_id"] in captured["contents"]
-    assert n0["note_id"] not in captured["contents"]
+    assert "- N1: (아들) 물 자주 드세요" in captured["contents"]
+    assert "- N2: (아들) 따뜻하게 입으세요" in captured["contents"]
+    assert "- N3: (아들) 저녁에 전화할게요" in captured["contents"]
+    assert "택배 문 앞에 뒀어요" not in captured["contents"]
 
     pending = client.get("/v1/family-notes").json()["notes"]
     assert {n["note_id"] for n in pending} == {n1["note_id"], n0["note_id"]}
@@ -2459,3 +2459,60 @@ def test_priority_note_stays_pending_on_no_response_partial_delivery_and_resend(
     assert resent.status_code == 200
     assert resent.json()["is_priority"] is True
     assert resent.json()["delivered_at"] is None
+
+
+def test_analyze_turns_maps_short_family_note_alias_back_to_uuid(tmp_path, monkeypatch):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
+    client = TestClient(main.app)
+
+    n1 = client.post(
+        "/v1/family-notes",
+        json={"author": "딸", "content": "오늘 저녁 여섯시에 전화드릴게요", "is_priority": True},
+    ).json()
+    n2 = client.post(
+        "/v1/family-notes",
+        json={"author": "아들", "content": "주말에 귤 사갈게요"},
+    ).json()
+
+    captured = {}
+
+    class FakeModels:
+        def generate_content(self, **kwargs):
+            captured["contents"] = kwargs["contents"]
+            return SimpleNamespace(
+                text='{"summary":"집에서 쉬셨음.","facts":[],"completed_routine_ids":[],"delivered_note_ids":["N1"]}'
+            )
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.models = FakeModels()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(main.genai, "Client", FakeClient)
+
+    sid = client.post("/v1/sessions").json()["session_id"]
+    storage.upsert_turn(
+        sid,
+        0,
+        "",
+        "안녕하세요, 어르신. 오늘 저녁 여섯 시에 따님께서 전화하신다는데, 하루 어떻게 보내셨어요?",
+    )
+    storage.upsert_turn(sid, 1, "집에서 쉬었어.", "편안히 쉬셨군요.")
+
+    res = client.post(
+        f"/v1/sessions/{sid}/complete",
+        json={"delivered_note_ids": [n1["note_id"], n2["note_id"]]},
+    )
+    assert res.status_code == 200
+    assert f"- N1: (딸) {n1['content']}" in captured["contents"]
+    assert f"- N2: (아들) {n2['content']}" in captured["contents"]
+    assert n1["note_id"] not in captured["contents"]
+
+    pending_ids = [n["note_id"] for n in storage.list_family_notes(include_delivered=False)]
+    assert pending_ids == [n2["note_id"]]

@@ -294,14 +294,15 @@ def _analyze_turns(
             context_lines.append(
                 f"- {r['routine_id']}: {r['title']} (요일={days}, 시간대={r['time_of_day']}, {done_label})"
             )
+    note_alias_to_id: dict[str, str] = {}
     if injected_notes:
         context_lines.append(
-            "이번 대화에 주입된 미전달 가족 메모 목록(말벗이 실제로 전달한 항목의 id만 delivered_note_ids에 포함):"
+            "이번 대화에 주입된 미전달 가족 메모 목록(첫인사 포함 말벗이 실제로 전한 항목의 ID만 delivered_note_ids에 포함):"
         )
-        context_lines.extend(
-            f"- {n['note_id']}: ({n['author']}) {n['content']}"
-            for n in injected_notes
-        )
+        for idx, note in enumerate(injected_notes, start=1):
+            alias = f"N{idx}"
+            note_alias_to_id[alias] = note["note_id"]
+            context_lines.append(f"- {alias}: ({note['author']}) {note['content']}")
     dialogue_text = "\n".join(
         context_lines
         + [
@@ -355,11 +356,16 @@ def _analyze_turns(
                     }
                 )
                 facts.append(fact_dict)
+            resolved_delivered_note_ids = [
+                note_alias_to_id.get(raw_id.strip(), raw_id.strip())
+                for raw_id in parsed.delivered_note_ids
+                if isinstance(raw_id, str) and raw_id.strip()
+            ]
             return (
                 summary,
                 facts,
                 parsed.completed_routine_ids,
-                parsed.delivered_note_ids,
+                resolved_delivered_note_ids,
                 has_rejected_schedule,
             )
         except (errors.APIError, RequestError, ValueError) as exc:
