@@ -530,14 +530,18 @@ def upsert_memory_facts(
                 continue
             if category == "schedule" and evidence_kind != "correction":
                 existing = conn.execute(
-                    "SELECT 1 FROM memory_facts WHERE category = ? AND fact_key = ?",
+                    "SELECT event_at FROM memory_facts WHERE category = ? AND fact_key = ?",
                     (category, fact_key),
                 ).fetchone()
-                if existing is not None and (
-                    evidence_kind == "statement"
-                    or _RELATIVE_SCHEDULE_KEY_RE.search(fact_key) is not None
-                ):
-                    fact_key = f"{fact_key}_{uuid4().hex[:6]}"
+                if existing is not None:
+                    existing_date = (existing["event_at"] or "")[:10]
+                    new_date = (event_at or "")[:10]
+                    is_relative_key = _RELATIVE_SCHEDULE_KEY_RE.search(fact_key) is not None
+                    is_different_day = bool(
+                        existing_date and new_date and existing_date != new_date
+                    )
+                    if is_relative_key or (evidence_kind == "statement" and is_different_day):
+                        fact_key = f"{fact_key}_{uuid4().hex[:6]}"
             fact_id = str(uuid4())
             conn.execute(
                 """

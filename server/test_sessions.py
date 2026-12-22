@@ -1991,3 +1991,59 @@ def test_active_routine_mention_blocked_but_special_event_and_completion_preserv
     routines_after = {r["routine_id"]: r for r in storage.list_routines(today_str="2026-12-22")}
     assert routines_after[wed["routine_id"]]["completed_today"] is False
     assert len(storage.get_recent_session_memories()) == 1
+
+
+def test_same_day_concrete_schedule_key_updates_in_place_while_different_day_splits(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    s1 = storage.create_session()["session_id"]
+    storage.upsert_memory_facts(
+        s1,
+        [
+            {
+                "category": "schedule",
+                "fact_key": "병원_방문",
+                "content": "12월 23일 병원 방문",
+                "status": "예정",
+                "event_at": "2026-12-23",
+                "evidence_kind": "statement",
+            }
+        ],
+    )
+    s2 = storage.create_session()["session_id"]
+    storage.upsert_memory_facts(
+        s2,
+        [
+            {
+                "category": "schedule",
+                "fact_key": "병원_방문",
+                "content": "12월 23일 오후 3시 병원 방문",
+                "status": "예정",
+                "event_at": "2026-12-23T15:00",
+                "evidence_kind": "statement",
+            }
+        ],
+    )
+    facts_same_day = storage.list_memory_facts(category="schedule")
+    assert len(facts_same_day) == 1
+    assert facts_same_day[0]["fact_key"] == "병원_방문"
+    assert facts_same_day[0]["event_at"] == "2026-12-23T15:00"
+
+    s3 = storage.create_session()["session_id"]
+    storage.upsert_memory_facts(
+        s3,
+        [
+            {
+                "category": "schedule",
+                "fact_key": "병원_방문",
+                "content": "12월 24일 병원 방문",
+                "status": "예정",
+                "event_at": "2026-12-24",
+                "evidence_kind": "statement",
+            }
+        ],
+    )
+    facts_diff_day = storage.list_memory_facts(category="schedule")
+    assert len(facts_diff_day) == 2
+    assert "'루틴', '보호자님이 설정해 주신'" in prompts.LIVE_COMPANION_SYSTEM_PROMPT
