@@ -575,3 +575,45 @@ internal fun CalendarOutlineIcon(
         )
     }
 }
+
+@Composable
+internal fun HelpCircleIcon(
+    tint: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 19.dp,
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = this.size.minDimension * 0.10f
+        drawCircle(
+            color = tint,
+            radius = this.size.minDimension * 0.42f,
+            center = Offset(w * 0.50f, h * 0.50f),
+            style = Stroke(width = stroke),
+        )
+        val qPath = Path().apply {
+            moveTo(w * 0.39f, h * 0.38f)
+            cubicTo(
+                w * 0.39f, h * 0.27f,
+                w * 0.62f, h * 0.27f,
+                w * 0.61f, h * 0.39f,
+            )
+            cubicTo(
+                w * 0.61f, h * 0.47f,
+                w * 0.50f, h * 0.48f,
+                w * 0.50f, h * 0.56f,
+            )
+        }
+        drawPath(
+            path = qPath,
+            color = tint,
+            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+        drawCircle(
+            color = tint,
+            radius = stroke * 0.62f,
+            center = Offset(w * 0.50f, h * 0.69f),
+        )
+    }
+}

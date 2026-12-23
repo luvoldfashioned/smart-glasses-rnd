@@ -111,7 +111,7 @@ internal fun moodSummaryLabel(mood: SproutMood, statusHint: String): String =
 
 private val idlePrompts = listOf(
     "안녕하세요, 오늘 하루는 어떠셨어요?",
-    "안경 뒤 버튼으로 바로 이야기할 수 있어요",
+    "오늘 있었던 일을 들려주세요",
     "잠깐 이야기 나눌까요?",
     "궁금한 게 있으면 편하게 말씀해 주세요",
 )

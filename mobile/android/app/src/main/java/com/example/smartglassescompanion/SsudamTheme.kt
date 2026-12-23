@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.sp
 
 internal object SsudamColors {
     val PaperBg = Color(0xFFF6F5F0)
+    val CaregiverBg = Color(0xFFF5F6F8)
     val WallWarm = Color(0xFFF1EEE4)
     val CardSurface = Color(0xFFFFFFFF)
     val CardBorder = Color(0xFFE2E5DD)
@@ -132,21 +133,21 @@ internal val SsudamFontFamily = FontFamily(
 
 private val BaseTypography = Typography()
 private val SsudamTypography = Typography(
-    displayLarge = BaseTypography.displayLarge.copy(fontFamily = SsudamFontFamily),
-    displayMedium = BaseTypography.displayMedium.copy(fontFamily = SsudamFontFamily),
-    displaySmall = BaseTypography.displaySmall.copy(fontFamily = SsudamFontFamily),
-    headlineLarge = BaseTypography.headlineLarge.copy(fontFamily = SsudamFontFamily),
-    headlineMedium = BaseTypography.headlineMedium.copy(fontFamily = SsudamFontFamily),
-    headlineSmall = BaseTypography.headlineSmall.copy(fontFamily = SsudamFontFamily),
-    titleLarge = BaseTypography.titleLarge.copy(fontFamily = SsudamFontFamily),
-    titleMedium = BaseTypography.titleMedium.copy(fontFamily = SsudamFontFamily),
-    titleSmall = BaseTypography.titleSmall.copy(fontFamily = SsudamFontFamily),
-    bodyLarge = BaseTypography.bodyLarge.copy(fontFamily = SsudamFontFamily),
-    bodyMedium = BaseTypography.bodyMedium.copy(fontFamily = SsudamFontFamily),
-    bodySmall = BaseTypography.bodySmall.copy(fontFamily = SsudamFontFamily),
-    labelLarge = BaseTypography.labelLarge.copy(fontFamily = SsudamFontFamily),
-    labelMedium = BaseTypography.labelMedium.copy(fontFamily = SsudamFontFamily),
-    labelSmall = BaseTypography.labelSmall.copy(fontFamily = SsudamFontFamily),
+    displayLarge = BaseTypography.displayLarge.copy(fontFamily = FontFamily.SansSerif),
+    displayMedium = BaseTypography.displayMedium.copy(fontFamily = FontFamily.SansSerif),
+    displaySmall = BaseTypography.displaySmall.copy(fontFamily = FontFamily.SansSerif),
+    headlineLarge = BaseTypography.headlineLarge.copy(fontFamily = FontFamily.SansSerif),
+    headlineMedium = BaseTypography.headlineMedium.copy(fontFamily = FontFamily.SansSerif),
+    headlineSmall = BaseTypography.headlineSmall.copy(fontFamily = FontFamily.SansSerif),
+    titleLarge = BaseTypography.titleLarge.copy(fontFamily = FontFamily.SansSerif),
+    titleMedium = BaseTypography.titleMedium.copy(fontFamily = FontFamily.SansSerif),
+    titleSmall = BaseTypography.titleSmall.copy(fontFamily = FontFamily.SansSerif),
+    bodyLarge = BaseTypography.bodyLarge.copy(fontFamily = FontFamily.SansSerif),
+    bodyMedium = BaseTypography.bodyMedium.copy(fontFamily = FontFamily.SansSerif),
+    bodySmall = BaseTypography.bodySmall.copy(fontFamily = FontFamily.SansSerif),
+    labelLarge = BaseTypography.labelLarge.copy(fontFamily = FontFamily.SansSerif),
+    labelMedium = BaseTypography.labelMedium.copy(fontFamily = FontFamily.SansSerif),
+    labelSmall = BaseTypography.labelSmall.copy(fontFamily = FontFamily.SansSerif),
 )
 
 private val SsudamLightColorScheme = lightColorScheme(
@@ -203,6 +204,7 @@ internal fun SsudamWordmark(modifier: Modifier = Modifier) {
         }
         Text(
             text = "쓰담",
+            fontFamily = SsudamFontFamily,
             fontSize = 25.sp,
             fontWeight = FontWeight.ExtraBold,
             letterSpacing = (-0.5).sp,
