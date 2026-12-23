@@ -565,27 +565,29 @@ def complete_session(session_id: str, request: CompleteSessionRequest | None = N
         if valid_completed_routine_ids
         else []
     )
-    if any(t["turn_no"] >= 1 for t in session["turns"]):
-        if request is not None and request.delivered_note_ids is not None:
-            if request.summary is not None:
-                storage.mark_family_notes_delivered(request.delivered_note_ids)
-            elif verified_delivered_note_ids is not None:
-                injected_id_set = {n["note_id"] for n in injected_notes}
-                valid_delivered_note_ids = [
-                    nid
-                    for nid in dict.fromkeys(
-                        nid.strip()
-                        for nid in verified_delivered_note_ids
-                        if isinstance(nid, str) and nid.strip()
-                    )
-                    if nid in injected_id_set
-                ]
-                storage.mark_family_notes_delivered(valid_delivered_note_ids)
-        else:
-            storage.mark_family_notes_delivered_before(
-                session["started_at"],
-                limit=LIVE_TOKEN_FAMILY_NOTE_LIMIT,
+    has_user_response = any(
+        t["turn_no"] >= 1 and (t.get("user_text") or "").strip()
+        for t in session["turns"]
+    )
+    if (
+        has_user_response
+        and request is not None
+        and request.summary is None
+        and request.delivered_note_ids
+        and verified_delivered_note_ids is not None
+    ):
+        injected_id_set = {n["note_id"] for n in injected_notes}
+        valid_delivered_note_ids = [
+            nid
+            for nid in dict.fromkeys(
+                nid.strip()
+                for nid in verified_delivered_note_ids
+                if isinstance(nid, str) and nid.strip()
             )
+            if nid in injected_id_set
+        ]
+        if valid_delivered_note_ids:
+            storage.mark_family_notes_delivered(valid_delivered_note_ids)
     return {**result, "facts": saved_facts, "completed_routine_ids": marked_routines}
 
 

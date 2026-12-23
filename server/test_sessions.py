@@ -308,9 +308,14 @@ def test_complete_session_marks_only_injected_family_note_ids_when_more_than_thr
         f"/v1/sessions/{sid}/turns/1",
         json={"user_text": "네, 알겠어요.", "assistant_text": "메모 전해드렸어요."},
     )
+    monkeypatch.setattr(
+        main,
+        "_analyze_turns",
+        lambda *args, **kwargs: ("가족 메모 3건 전달.", [], [], list(injected_ids), False),
+    )
     completed = client.post(
         f"/v1/sessions/{sid}/complete",
-        json={"summary": "가족 메모 3건 전달.", "delivered_note_ids": injected_ids},
+        json={"delivered_note_ids": injected_ids},
     )
     assert completed.status_code == 200
 
@@ -325,14 +330,14 @@ def test_complete_session_marks_only_injected_family_note_ids_when_more_than_thr
     )
     completed2 = client.post(
         f"/v1/sessions/{sid2}/complete",
-        json={"summary": "빈 전달 목록 테스트.", "delivered_note_ids": []},
+        json={"delivered_note_ids": []},
     )
     assert completed2.status_code == 200
     still_pending = client.get("/v1/family-notes").json()["notes"]
     assert [n["note_id"] for n in still_pending] == [n1["note_id"]]
 
 
-def test_complete_session_marks_prior_notes_delivered_and_keeps_new_notes(tmp_path, monkeypatch):
+def test_complete_session_keeps_notes_pending_when_candidate_ids_omitted(tmp_path, monkeypatch):
     monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
     client = TestClient(main.app)
 
@@ -344,19 +349,18 @@ def test_complete_session_marks_prior_notes_delivered_and_keeps_new_notes(tmp_pa
 
     client.put(
         f"/v1/sessions/{session_id}/turns/1",
-        json={"user_text": "네, 알겠어요.", "assistant_text": "따님이 아침 약 꼭 드시라고 남기셨어요."},
+        json={"user_text": "오늘 날씨 어때?", "assistant_text": "오늘은 맑고 쌀쌀합니다."},
     )
-    completed = client.post(f"/v1/sessions/{session_id}/complete", json={"summary": "가족 메모 전달 완료."})
+    monkeypatch.setattr(
+        main,
+        "_analyze_turns",
+        lambda *args, **kwargs: ("오늘 날씨 이야기를 나눔.", [], [], [], False),
+    )
+    completed = client.post(f"/v1/sessions/{session_id}/complete")
     assert completed.status_code == 200
 
     pending = client.get("/v1/family-notes").json()["notes"]
-    assert [n["note_id"] for n in pending] == [later_note["note_id"]]
-    assert pending[0]["delivered_at"] is None
-
-    all_notes = client.get("/v1/family-notes?include_delivered=true").json()["notes"]
-    by_id = {n["note_id"]: n for n in all_notes}
-    assert by_id[prior_note["note_id"]]["delivered_at"] is not None
-    assert by_id[later_note["note_id"]]["delivered_at"] is None
+    assert {n["note_id"] for n in pending} == {prior_note["note_id"], later_note["note_id"]}
 
 
 def test_memory_facts_upsert_persists_across_unrelated_sessions(tmp_path, monkeypatch):
@@ -636,6 +640,7 @@ def test_update_memory_fact_and_resend_family_note(tmp_path, monkeypatch):
         [{"category": "schedule", "fact_key": "치과_예약", "content": "오늘 오후 3시 치과", "status": "예정"}],
     )
     client.put(f"/v1/sessions/{session_id}/turns/1", json={"user_text": "네", "assistant_text": "네"})
+    storage.mark_family_notes_delivered([note["note_id"]])
     client.post(f"/v1/sessions/{session_id}/complete", json={"summary": "요약"})
     assert client.get("/v1/family-notes").json()["notes"] == []
 
@@ -712,7 +717,15 @@ def test_opening_greeting_turn_zero_saved_without_inflating_turn_count_or_delive
     assert client.get("/v1/sessions").json()["sessions"][0]["turn_count"] == 0
     assert [t["turn_no"] for t in client.get(f"/v1/sessions/{session_id}").json()["turns"]] == [0]
 
-    client.post(f"/v1/sessions/{session_id}/complete", json={"summary": "첫인사만"})
+    monkeypatch.setattr(
+        main,
+        "_analyze_turns",
+        lambda *args, **kwargs: ("안부 전달", [], [], [note["note_id"]], False),
+    )
+    client.post(
+        f"/v1/sessions/{session_id}/complete",
+        json={"delivered_note_ids": [note["note_id"]]},
+    )
     pending_notes = client.get("/v1/family-notes").json()["notes"]
     assert [n["note_id"] for n in pending_notes] == [note["note_id"]]
 
@@ -720,7 +733,10 @@ def test_opening_greeting_turn_zero_saved_without_inflating_turn_count_or_delive
         f"/v1/sessions/{session_id}/turns/1",
         json={"user_text": "응 고마워", "assistant_text": "네, 좋은 시간 보내세요."},
     )
-    client.post(f"/v1/sessions/{session_id}/complete", json={"summary": "안부 전달"})
+    client.post(
+        f"/v1/sessions/{session_id}/complete",
+        json={"delivered_note_ids": [note["note_id"]]},
+    )
     assert client.get("/v1/sessions").json()["sessions"][0]["turn_count"] == 1
     assert [t["turn_no"] for t in client.get(f"/v1/sessions/{session_id}").json()["turns"]] == [0, 1]
     assert client.get("/v1/family-notes").json()["notes"] == []
@@ -2673,3 +2689,68 @@ def test_sessions_query_uses_kst_date_search_and_pagination(tmp_path, monkeypatc
     assert [s["session_id"] for s in p2["sessions"]] == [s3]
 
     assert client.get("/v1/sessions?date_to=bad-date").status_code == 422
+
+
+def test_complete_session_blocks_all_unverified_family_note_delivery_paths(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    client = TestClient(main.app)
+
+    n1 = client.post("/v1/family-notes", json={"author": "딸", "content": "저녁에 전화드릴게요."}).json()
+    n2 = client.post("/v1/family-notes", json={"author": "아들", "content": "주말에 들를게요."}).json()
+    n3 = client.post("/v1/family-notes", json={"author": "보호자", "content": "약 챙겨 드세요."}).json()
+    all_ids = {n1["note_id"], n2["note_id"], n3["note_id"]}
+
+    def pending_ids() -> set[str]:
+        return {n["note_id"] for n in client.get("/v1/family-notes").json()["notes"]}
+
+    # 1. 날씨 대화 + delivered_note_ids 생략 -> 전달 0건
+    s1 = client.post("/v1/sessions").json()["session_id"]
+    client.put(f"/v1/sessions/{s1}/turns/1", json={"user_text": "오늘 날씨 어때?", "assistant_text": "맑아요."})
+    monkeypatch.setattr(main, "_analyze_turns", lambda *a, **kw: ("날씨 대화.", [], [], [n1["note_id"]], False))
+    client.post(f"/v1/sessions/{s1}/complete")
+    assert pending_ids() == all_ids
+
+    # 2. 빈 delivered_note_ids 목록 -> 전달 0건
+    s2 = client.post("/v1/sessions").json()["session_id"]
+    client.put(f"/v1/sessions/{s2}/turns/1", json={"user_text": "응", "assistant_text": "따님이 전화하신대요."})
+    client.post(f"/v1/sessions/{s2}/complete", json={"delivered_note_ids": []})
+    assert pending_ids() == all_ids
+
+    # 3. 직접 summary + 미언급 ID -> 분석 생략이므로 전달 0건
+    s3 = client.post("/v1/sessions").json()["session_id"]
+    client.put(f"/v1/sessions/{s3}/turns/1", json={"user_text": "날씨 좋네", "assistant_text": "그러게요."})
+    client.post(
+        f"/v1/sessions/{s3}/complete",
+        json={"summary": "수동 요약", "delivered_note_ids": [n1["note_id"], n2["note_id"]]},
+    )
+    assert pending_ids() == all_ids
+
+    # 4. 첫인사(0턴)만 존재 -> 전달 0건
+    s4 = client.post("/v1/sessions").json()["session_id"]
+    client.put(f"/v1/sessions/{s4}/turns/0", json={"user_text": "", "assistant_text": "따님이 전화하신대요."})
+    client.post(f"/v1/sessions/{s4}/complete", json={"delivered_note_ids": [n1["note_id"]]})
+    assert pending_ids() == all_ids
+
+    # 5. 1턴이 있지만 사용자 자막이 비어 있음(말벗만 존재) -> 보수적 대기(전달 0건)
+    s5 = client.post("/v1/sessions").json()["session_id"]
+    client.put(f"/v1/sessions/{s5}/turns/0", json={"user_text": "", "assistant_text": "따님이 전화하신대요."})
+    client.put(f"/v1/sessions/{s5}/turns/1", json={"user_text": "   ", "assistant_text": "잘 들리셨나요?"})
+    client.post(f"/v1/sessions/{s5}/complete", json={"delivered_note_ids": [n1["note_id"]]})
+    assert pending_ids() == all_ids
+
+    # 6. 분석 모델이 후보(n1) 밖 ID(n3)만 반환 -> 전달 0건
+    s6 = client.post("/v1/sessions").json()["session_id"]
+    client.put(f"/v1/sessions/{s6}/turns/1", json={"user_text": "고마워", "assistant_text": "약 챙겨 드세요."})
+    monkeypatch.setattr(main, "_analyze_turns", lambda *a, **kw: ("안부 대화.", [], [], [n3["note_id"]], False))
+    client.post(f"/v1/sessions/{s6}/complete", json={"delivered_note_ids": [n1["note_id"]]})
+    assert pending_ids() == all_ids
+
+    # 7. 후보 2건(n1, n2) 중 n1만 언급 + 사용자 응답 존재 -> n1만 전달 완료, n2·n3 대기
+    s7 = client.post("/v1/sessions").json()["session_id"]
+    client.put(f"/v1/sessions/{s7}/turns/0", json={"user_text": "", "assistant_text": "따님이 전화하신대요."})
+    client.put(f"/v1/sessions/{s7}/turns/1", json={"user_text": "알았어", "assistant_text": "네 어르신."})
+    monkeypatch.setattr(main, "_analyze_turns", lambda *a, **kw: ("전화 소식 전달.", [], [], [n1["note_id"]], False))
+    client.post(f"/v1/sessions/{s7}/complete", json={"delivered_note_ids": [n1["note_id"], n2["note_id"]]})
+    assert pending_ids() == {n2["note_id"], n3["note_id"]}
