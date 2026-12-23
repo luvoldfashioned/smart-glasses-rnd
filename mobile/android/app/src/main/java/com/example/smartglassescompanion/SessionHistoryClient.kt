@@ -357,10 +357,26 @@ private fun JSONObject.toMemoryFactItem(): MemoryFactItem = MemoryFactItem(
     updatedAt = optString("updated_at"),
 )
 
-internal suspend fun fetchFamilyNotes(includeDelivered: Boolean = true): List<FamilyNoteItem>? {
-    var result: List<FamilyNoteItem>? = null
+internal enum class FamilyNoteStatusFilter(val label: String, val queryValue: String) {
+    ALL("전체", "all"),
+    PENDING("대기", "pending"),
+    DELIVERED("완료", "delivered"),
+    EXPIRED("만료", "expired"),
+}
+
+internal suspend fun queryFamilyNotes(
+    status: String = "all",
+    limit: Int = 20,
+    offset: Int = 0,
+): PagedResult<FamilyNoteItem>? {
+    var result: PagedResult<FamilyNoteItem>? = null
+    val url = "$SERVER_BASE_URL/v1/family-notes".toHttpUrl().newBuilder()
+        .addQueryParameter("status", status)
+        .addQueryParameter("limit", limit.toString())
+        .addQueryParameter("offset", offset.toString())
+        .build()
     val request = Request.Builder()
-        .url("$SERVER_BASE_URL/v1/family-notes?include_delivered=$includeDelivered")
+        .url(url)
         .get()
         .build()
     executeJson("Fetch family notes", request) { json ->
@@ -372,10 +388,15 @@ internal suspend fun fetchFamilyNotes(includeDelivered: Boolean = true): List<Fa
                 list.add(item.toFamilyNoteItem())
             }
         }
-        result = list
+        val total = json.optInt("total", list.size)
+        val hasMore = json.optBoolean("has_more", false)
+        result = PagedResult(items = list, total = total, hasMore = hasMore)
     }
     return result
 }
+
+internal suspend fun fetchFamilyNotes(includeDelivered: Boolean = true): List<FamilyNoteItem>? =
+    queryFamilyNotes(status = if (includeDelivered) "all" else "pending")?.items
 
 internal suspend fun createFamilyNote(
     author: String,

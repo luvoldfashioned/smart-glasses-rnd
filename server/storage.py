@@ -733,48 +733,92 @@ def create_family_note(
     }
 
 
-def list_family_notes(
+_VALID_FAMILY_NOTE_STATUSES = {"pending", "delivered", "expired", "all"}
+
+
+def query_family_notes(
     include_delivered: bool = False,
+    status: str | None = None,
     limit: int = 20,
     offset: int = 0,
     db_path: Path | None = None,
     now: datetime | None = None,
-) -> list[dict]:
+) -> tuple[list[dict], int]:
     init_db(db_path)
     now_iso = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
-    where_clause = (
-        ""
-        if include_delivered
-        else "WHERE delivered_at IS NULL AND (expires_at IS NULL OR expires_at > ?) "
+    effective_status = (
+        status.strip().lower()
+        if isinstance(status, str) and status.strip()
+        else ("all" if include_delivered else "pending")
     )
-    params: tuple = (now_iso, limit, offset) if not include_delivered else (now_iso, limit, offset)
+    if effective_status not in _VALID_FAMILY_NOTE_STATUSES:
+        raise ValueError("status must be one of: pending, delivered, expired, all.")
+    safe_offset = max(0, offset)
+    safe_limit = max(0, limit)
     with closing(_connect(db_path)) as conn:
-        if include_delivered:
-            rows = conn.execute(
-                """
-                SELECT id AS note_id, author, content, sort_order, deliver_on_greeting, expires_at, created_at, delivered_at
-                FROM family_notes
+        if effective_status == "pending":
+            where_sql = "WHERE delivered_at IS NULL AND (expires_at IS NULL OR expires_at > ?)"
+            where_params: tuple = (now_iso,)
+            order_sql = "ORDER BY sort_order ASC, created_at ASC, id ASC"
+            order_params: tuple = ()
+        elif effective_status == "delivered":
+            where_sql = "WHERE delivered_at IS NOT NULL"
+            where_params = ()
+            order_sql = "ORDER BY delivered_at DESC, created_at DESC, id ASC"
+            order_params = ()
+        elif effective_status == "expired":
+            where_sql = "WHERE delivered_at IS NULL AND expires_at IS NOT NULL AND expires_at <= ?"
+            where_params = (now_iso,)
+            order_sql = "ORDER BY expires_at DESC, created_at DESC, id ASC"
+            order_params = ()
+        else:
+            where_sql = ""
+            where_params = ()
+            order_sql = """
                 ORDER BY
                     CASE WHEN delivered_at IS NULL AND (expires_at IS NULL OR expires_at > ?) THEN 0 ELSE 1 END ASC,
                     CASE WHEN delivered_at IS NULL AND (expires_at IS NULL OR expires_at > ?) THEN sort_order END ASC,
                     CASE WHEN delivered_at IS NULL AND (expires_at IS NULL OR expires_at > ?) THEN created_at END ASC,
                     created_at DESC,
                     id ASC
-                LIMIT ? OFFSET ?
-                """,
-                (now_iso, now_iso, now_iso, limit, max(0, offset)),
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                f"""
-                SELECT id AS note_id, author, content, sort_order, deliver_on_greeting, expires_at, created_at, delivered_at
-                FROM family_notes
-                {where_clause}ORDER BY sort_order ASC, created_at ASC, id ASC
-                LIMIT ? OFFSET ?
-                """,
-                (now_iso, limit, max(0, offset)),
-            ).fetchall()
-    return [_row_to_family_note(row, now_iso) for row in rows]
+            """
+            order_params = (now_iso, now_iso, now_iso)
+        total = int(
+            conn.execute(
+                f"SELECT COUNT(*) FROM family_notes {where_sql}",
+                where_params,
+            ).fetchone()[0]
+        )
+        rows = conn.execute(
+            f"""
+            SELECT id AS note_id, author, content, sort_order, deliver_on_greeting, expires_at, created_at, delivered_at
+            FROM family_notes
+            {where_sql}
+            {order_sql}
+            LIMIT ? OFFSET ?
+            """,
+            (*where_params, *order_params, safe_limit, safe_offset),
+        ).fetchall()
+    return [_row_to_family_note(row, now_iso) for row in rows], total
+
+
+def list_family_notes(
+    include_delivered: bool = False,
+    status: str | None = None,
+    limit: int = 20,
+    offset: int = 0,
+    db_path: Path | None = None,
+    now: datetime | None = None,
+) -> list[dict]:
+    items, _ = query_family_notes(
+        include_delivered=include_delivered,
+        status=status,
+        limit=limit,
+        offset=offset,
+        db_path=db_path,
+        now=now,
+    )
+    return items
 
 
 def list_live_family_notes(

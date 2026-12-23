@@ -3048,3 +3048,65 @@ def test_two_confirmations_for_one_greeting_only_one_wins(tmp_path, monkeypatch)
     assert [(n["note_id"], n["deliver_on_greeting"]) for n in storage.list_live_family_notes()] == [
         (winner, True), (first["note_id"], False),
     ]
+
+
+def test_family_notes_pending_21_pagination_matches_live_top_three(tmp_path, monkeypatch):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    client = TestClient(main.app)
+
+    created_ids = []
+    for idx in range(20):
+        created_ids.append(
+            client.post("/v1/family-notes", json={"author": "가족", "content": f"대기 {idx}"}).json()["note_id"]
+        )
+    greeting = client.post(
+        "/v1/family-notes",
+        json={"author": "딸", "content": "첫인사 지정", "deliver_on_greeting": True},
+    ).json()
+
+    expected_order = [greeting["note_id"], *created_ids]
+    page1 = client.get("/v1/family-notes?status=pending&limit=20&offset=0").json()
+    page2 = client.get("/v1/family-notes?status=pending&limit=20&offset=20").json()
+
+    assert page1["total"] == 21 and page1["has_more"] is True and len(page1["notes"]) == 20
+    assert page2["total"] == 21 and page2["has_more"] is False and len(page2["notes"]) == 1
+    assert [n["note_id"] for n in page1["notes"] + page2["notes"]] == expected_order
+
+    live_ids = [n["note_id"] for n in storage.list_live_family_notes(limit=3)]
+    assert [n["note_id"] for n in page1["notes"][:3]] == live_ids
+    assert [n["deliver_on_greeting"] for n in page1["notes"]] == [True] + [False] * 19
+
+
+def test_family_notes_status_filter_expired_delivered_and_resend(tmp_path, monkeypatch):
+    db = tmp_path / "test.db"
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(db))
+    t0 = datetime(2026, 12, 23, 0, 0, tzinfo=timezone.utc)
+    t_past = datetime(2026, 12, 23, 1, 0, tzinfo=timezone.utc)
+    t_now = datetime(2026, 12, 23, 2, 0, tzinfo=timezone.utc)
+
+    n_pending = storage.create_family_note("대기 중", db_path=db, now=t0)
+    n_delivered = storage.create_family_note("완료됨", db_path=db, now=t0)
+    storage.mark_family_notes_delivered([n_delivered["note_id"]], db_path=db)
+    n_expired = storage.create_family_note(
+        "만료됨", expires_at=t_past.isoformat(), db_path=db, now=t0
+    )
+
+    pending_items, pending_total = storage.query_family_notes(status="pending", db_path=db, now=t_now)
+    delivered_items, delivered_total = storage.query_family_notes(status="delivered", db_path=db, now=t_now)
+    expired_items, expired_total = storage.query_family_notes(status="expired", db_path=db, now=t_now)
+    all_items, all_total = storage.query_family_notes(status="all", db_path=db, now=t_now)
+
+    assert pending_total == 1 and [n["note_id"] for n in pending_items] == [n_pending["note_id"]]
+    assert delivered_total == 1 and [n["note_id"] for n in delivered_items] == [n_delivered["note_id"]]
+    assert expired_total == 1 and [n["note_id"] for n in expired_items] == [n_expired["note_id"]]
+    assert all_total == 3 and all_items[0]["note_id"] == n_pending["note_id"]
+
+    # 구버전 include_delivered 호환 확인
+    legacy_pending, _ = storage.query_family_notes(include_delivered=False, db_path=db, now=t_now)
+    assert [n["note_id"] for n in legacy_pending] == [n_pending["note_id"]]
+
+    # 잘못된 status/limit/offset 거절
+    client = TestClient(main.app)
+    assert client.get("/v1/family-notes?status=unknown").status_code == 422
+    assert client.get("/v1/family-notes?limit=0").status_code == 422
+    assert client.get("/v1/family-notes?offset=-1").status_code == 422
