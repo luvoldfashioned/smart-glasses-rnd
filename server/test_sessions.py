@@ -3381,3 +3381,58 @@ def test_calendar_month_summary_and_day_detail_api(tmp_path, monkeypatch):
     assert len(body["routine_logs"]) == 1
     assert body["routine_logs"][0]["title"] == "아침 약"
     assert body["routine_logs"][0]["source"] == "caregiver"
+
+
+def test_caregiver_manual_schedule_create_and_edit_time_tbd(tmp_path, monkeypatch):
+    db = tmp_path / "test.db"
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(db))
+    client = TestClient(main.app)
+
+    bad_empty = client.post("/v1/memory-facts", json={"content": "   "})
+    assert bad_empty.status_code == 422
+
+    bad_date = client.post(
+        "/v1/memory-facts",
+        json={"content": "치과 예약", "event_at": "2026-99-99"},
+    )
+    assert bad_date.status_code == 422
+
+    # 시간 미정(날짜만) 일정 직접 추가
+    created_tbd = client.post(
+        "/v1/memory-facts",
+        json={
+            "category": "schedule",
+            "content": "정형외과 물리치료",
+            "status": "예정",
+            "event_at": "2026-12-26",
+            "place": "중앙정형외과",
+            "is_bookmarked": True,
+        },
+    )
+    assert created_tbd.status_code == 201
+    tbd_item = created_tbd.json()
+    assert tbd_item["session_id"] is None
+    assert tbd_item["event_at"] == "2026-12-26"
+    assert tbd_item["place"] == "중앙정형외과"
+    assert tbd_item["is_bookmarked"] is True
+
+    # 캘린더 월간·일별 조회에 바로 반영되어야 함
+    cal = client.get("/v1/calendar/day?date=2026-12-26")
+    assert cal.status_code == 200
+    assert len(cal.json()["facts"]) == 1
+    assert cal.json()["facts"][0]["fact_id"] == tbd_item["fact_id"]
+
+    # 시간 확정으로 수정 -> 다시 시간 미정으로 수정
+    set_time = client.patch(
+        f"/v1/memory-facts/{tbd_item['fact_id']}",
+        json={"event_at": "2026-12-26T14:30"},
+    )
+    assert set_time.status_code == 200
+    assert set_time.json()["event_at"] == "2026-12-26T14:30"
+
+    back_tbd = client.patch(
+        f"/v1/memory-facts/{tbd_item['fact_id']}",
+        json={"event_at": "2026-12-26"},
+    )
+    assert back_tbd.status_code == 200
+    assert back_tbd.json()["event_at"] == "2026-12-26"

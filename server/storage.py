@@ -1432,6 +1432,60 @@ def reset_family_note_delivery(
     return _row_to_family_note(row, now_iso) if row is not None else None
 
 
+def create_memory_fact(
+    category: str,
+    content: str,
+    status: str = "예정",
+    event_at: str | None = None,
+    place: str | None = None,
+    is_bookmarked: bool = False,
+    db_path: Path | None = None,
+) -> dict:
+    init_db(db_path)
+    if category not in {"meal", "medication", "schedule", "preference"}:
+        raise ValueError("Invalid category.")
+    cleaned_content = content.strip()
+    if not cleaned_content:
+        raise ValueError("content must not be empty.")
+    if status not in {"완료", "예정", "미확인"}:
+        raise ValueError("Invalid status.")
+    norm_event_at = normalize_event_at(event_at)
+    norm_place = _normalize_optional_text(place)
+    fact_id = str(uuid4())
+    fact_key = f"manual_{uuid4().hex[:8]}"
+    updated_at = datetime.now(timezone.utc).isoformat()
+    with closing(_connect(db_path)) as conn, conn:
+        conn.execute(
+            """
+            INSERT INTO memory_facts
+                (id, session_id, category, fact_key, content, status, event_at, place, is_bookmarked, updated_at)
+            VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                fact_id,
+                category,
+                fact_key,
+                cleaned_content,
+                status,
+                norm_event_at,
+                norm_place,
+                int(bool(is_bookmarked)),
+                updated_at,
+            ),
+        )
+        row = conn.execute(
+            """
+            SELECT id AS fact_id, session_id, category, fact_key, content, status, event_at, place, is_bookmarked, updated_at
+            FROM memory_facts
+            WHERE id = ?
+            """,
+            (fact_id,),
+        ).fetchone()
+    item = dict(row)
+    item["is_bookmarked"] = bool(item["is_bookmarked"])
+    return item
+
+
 def update_memory_fact(
     fact_id: str,
     content: str | None = None,
