@@ -16,6 +16,7 @@ import java.time.temporal.ChronoUnit
 import java.util.Locale
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -76,7 +77,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
@@ -723,10 +727,23 @@ private fun FamilyNotesTab(
                             color = if (hasCustomOption) SsudamColors.SagePrimary else SsudamColors.TextSecondary,
                         )
                         if (deliverOnGreeting) {
-                            SsudamTag(
-                                label = "첫인사",
-                                style = SsudamTagStyle(SsudamColors.TagMedicationBg, SsudamColors.TagMedicationFg),
-                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(5.dp)
+                                        .clip(CircleShape)
+                                        .background(SsudamColors.Terracotta),
+                                )
+                                Text(
+                                    text = "첫인사",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SsudamColors.Terracotta,
+                                )
+                            }
                         }
                         if (selectedExpiry.option != FamilyNoteExpiryOption.NONE) {
                             SsudamTag(
@@ -965,10 +982,23 @@ private fun FamilyNotesTab(
                                         style = authorTagStyle(item.author),
                                     )
                                     if (item.noteId == originalGreetingId) {
-                                        SsudamTag(
-                                            label = if (idx == 0) "첫인사 유지" else "해제 예정",
-                                            style = SsudamTagStyle(SsudamColors.TagMedicationBg, SsudamColors.TagMedicationFg),
-                                        )
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(5.dp)
+                                                    .clip(CircleShape)
+                                                    .background(SsudamColors.Terracotta),
+                                            )
+                                            Text(
+                                                text = if (idx == 0) "첫인사 유지" else "해제 예정",
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = SsudamColors.Terracotta,
+                                            )
+                                        }
                                     }
                                 }
                                 Text(
@@ -1035,12 +1065,14 @@ private fun FamilyNotesTab(
                     items(notes.orEmpty(), key = { it.noteId }) { item ->
                         val pending = item.status == "pending"
                         val isExpired = item.status == "expired"
+                        val isGreetingPending = item.deliverOnGreeting && pending
                         Surface(
                             modifier = Modifier
                                 .animateItem()
                                 .fillMaxWidth(),
                             shape = SsudamShapes.ItemCard,
                             color = SsudamColors.CardSurface,
+                            border = if (isGreetingPending) BorderStroke(1.dp, Color(0xFFF0D4CD)) else null,
                         ) {
                             Column(
                                 modifier = Modifier
@@ -1061,12 +1093,6 @@ private fun FamilyNotesTab(
                                             label = item.author,
                                             style = authorTagStyle(item.author),
                                         )
-                                        if (item.deliverOnGreeting && pending) {
-                                            SsudamTag(
-                                                label = "첫인사",
-                                                style = SsudamTagStyle(SsudamColors.TagMedicationBg, SsudamColors.TagMedicationFg),
-                                            )
-                                        }
                                         Text(
                                             text = formatSessionTime(item.createdAt),
                                             fontSize = 12.sp,
@@ -1084,6 +1110,7 @@ private fun FamilyNotesTab(
                                                 .background(
                                                     when {
                                                         isExpired -> SsudamColors.StatusDisconnected
+                                                        isGreetingPending -> SsudamColors.Terracotta
                                                         pending -> SsudamColors.StatusPending
                                                         else -> SsudamColors.StatusConnected
                                                     }
@@ -1092,6 +1119,7 @@ private fun FamilyNotesTab(
                                         Text(
                                             text = when {
                                                 isExpired -> "만료됨"
+                                                isGreetingPending -> "첫인사 전달"
                                                 pending -> "전달 대기"
                                                 else -> "전달 완료"
                                             },
@@ -1099,6 +1127,7 @@ private fun FamilyNotesTab(
                                             fontWeight = FontWeight.SemiBold,
                                             color = when {
                                                 isExpired -> SsudamColors.TextMuted
+                                                isGreetingPending -> SsudamColors.Terracotta
                                                 pending -> SsudamColors.TagMealFg
                                                 else -> SsudamColors.SagePrimary
                                             },
@@ -1515,6 +1544,27 @@ internal fun formatFactEventAt(eventAt: String): String {
     return eventAt.replace("T", " ")
 }
 
+private val ROUTINE_WEEKDAY_STYLES = listOf(
+    SsudamTagStyle(Color(0xFFE8EEFA), Color(0xFF395591)),
+    SsudamTagStyle(Color(0xFFFCECE8), Color(0xFFB84C35)),
+    SsudamTagStyle(Color(0xFFE4F2EC), Color(0xFF266352)),
+    SsudamTagStyle(Color(0xFFFDF2DC), Color(0xFF9C6812)),
+    SsudamTagStyle(Color(0xFFF1EAFA), Color(0xFF684499)),
+    SsudamTagStyle(Color(0xFFE5F3FB), Color(0xFF226B94)),
+    SsudamTagStyle(Color(0xFFFDEAF0), Color(0xFFB23D60)),
+)
+
+private val CENTERED_BADGE_TEXT_STYLE = TextStyle(
+    platformStyle = PlatformTextStyle(includeFontPadding = false),
+    lineHeightStyle = LineHeightStyle(
+        alignment = LineHeightStyle.Alignment.Center,
+        trim = LineHeightStyle.Trim.Both,
+    ),
+)
+
+private fun routineWeekdayStyle(dayIndex: Int): SsudamTagStyle =
+    ROUTINE_WEEKDAY_STYLES.getOrElse(dayIndex) { SsudamTagStyle(SsudamColors.TagNeutralBg, SsudamColors.TagNeutralFg) }
+
 private fun formatRoutineWeekdays(weekdays: List<Int>): String {
     val sorted = weekdays.distinct().sorted()
     return when {
@@ -1721,6 +1771,10 @@ private fun MemoryFactsTab(
     val routineList = routines.orEmpty()
     val todayRoutines = routineList.filter { it.enabled && isRoutineScheduledToday(it.weekdays) }
     val todayDoneCount = todayRoutines.count { it.completedToday }
+    val todayWeekdayLabel = remember {
+        val idx = (LocalDate.now().dayOfWeek.value - 1).coerceIn(0, ROUTINE_WEEKDAY_LABELS.lastIndex)
+        ROUTINE_WEEKDAY_LABELS[idx]
+    }
     var showAllRoutines by remember { mutableStateOf(false) }
     var periodMenuOpen by remember { mutableStateOf(false) }
     val displayedRoutines = if (showAllRoutines) routineList else todayRoutines.take(3)
@@ -1734,26 +1788,38 @@ private fun MemoryFactsTab(
             SsudamSectionCard(
                 padding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .animateContentSize(
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow,
+                            ),
+                        ),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = if (showAllRoutines) "전체 루틴 관리" else "오늘 챙김 루틴",
+                                text = if (showAllRoutines) "모든 루틴" else "${todayWeekdayLabel}요일의 루틴",
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = SsudamColors.TextPrimary,
                             )
                             if (todayRoutines.isNotEmpty()) {
-                                SsudamTag(
-                                    label = "$todayDoneCount/${todayRoutines.size} 완료",
-                                    style = SsudamTagStyle(SsudamColors.SageTint, SsudamColors.SagePrimary),
+                                Text(
+                                    text = "$todayDoneCount/${todayRoutines.size}",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SsudamColors.SagePrimary,
                                 )
                             }
                         }
@@ -1793,25 +1859,22 @@ private fun MemoryFactsTab(
                             color = SsudamColors.TextMuted,
                         )
                     } else {
-                        Column {
-                            displayedRoutines.forEachIndexed { idx, routine ->
-                                if (idx > 0) {
-                                    HorizontalDivider(
-                                        thickness = 1.dp,
-                                        color = SsudamColors.SubtleDivider,
-                                        modifier = Modifier.padding(start = 36.dp),
-                                    )
-                                }
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            displayedRoutines.forEach { routine ->
                                 val scheduledToday = isRoutineScheduledToday(routine.weekdays)
-                                val metaText = buildList {
-                                    add(formatRoutineWeekdays(routine.weekdays))
-                                    add(routine.timeOfDay)
-                                    when {
-                                        !routine.enabled -> add("일시 중지")
-                                        routine.completedToday -> add("오늘 완료")
-                                        !scheduledToday -> add("오늘 휴무")
-                                    }
-                                }.joinToString(" · ")
+                                val weekdayLabel = formatRoutineWeekdays(routine.weekdays)
+                                val isEveryDay = routine.weekdays.distinct().size == 7
+                                val statusLabel = when {
+                                    !routine.enabled -> "일시 중지"
+                                    routine.completedToday -> "오늘 완료"
+                                    !scheduledToday -> "오늘 아님"
+                                    else -> null
+                                }
+                                val statusColor = when {
+                                    !routine.enabled || !scheduledToday -> SsudamColors.Terracotta
+                                    routine.completedToday -> SsudamColors.SagePrimary
+                                    else -> SsudamColors.TextMuted
+                                }
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1851,7 +1914,7 @@ private fun MemoryFactsTab(
                                                 routineEnabledInput = routine.enabled
                                                 showRoutineDialog = true
                                             },
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
                                         Text(
                                             text = routine.title,
@@ -1864,11 +1927,63 @@ private fun MemoryFactsTab(
                                                 SsudamColors.TextPrimary
                                             },
                                         )
-                                        Text(
-                                            text = metaText,
-                                            fontSize = 12.sp,
-                                            color = if (routine.completedToday) SsudamColors.SagePrimary else SsudamColors.TextMuted,
-                                        )
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            val sortedDays = routine.weekdays.distinct().sorted()
+                                            if (isEveryDay) {
+                                                SsudamTag(
+                                                    label = "매일",
+                                                    style = SsudamTagStyle(SsudamColors.SageTint, SsudamColors.SagePrimary),
+                                                )
+                                            } else {
+                                                Row(
+                                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    sortedDays.forEach { dayIdx ->
+                                                        val dayLabel = ROUTINE_WEEKDAY_LABELS.getOrNull(dayIdx) ?: return@forEach
+                                                        val style = routineWeekdayStyle(dayIdx)
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(21.dp)
+                                                                .clip(CircleShape)
+                                                                .background(style.containerColor),
+                                                            contentAlignment = Alignment.Center,
+                                                        ) {
+                                                            Text(
+                                                                text = dayLabel,
+                                                                fontSize = 10.5.sp,
+                                                                lineHeight = 10.5.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = style.contentColor,
+                                                                textAlign = TextAlign.Center,
+                                                                style = CENTERED_BADGE_TEXT_STYLE,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            Text(
+                                                text = routine.timeOfDay,
+                                                fontSize = 12.sp,
+                                                color = SsudamColors.TextMuted,
+                                            )
+                                            if (statusLabel != null) {
+                                                Text(
+                                                    text = "·",
+                                                    fontSize = 12.sp,
+                                                    color = SsudamColors.TextMuted,
+                                                )
+                                                Text(
+                                                    text = statusLabel,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = statusColor,
+                                                )
+                                            }
+                                        }
                                     }
                                     Text(
                                         text = "삭제",
@@ -1888,7 +2003,7 @@ private fun MemoryFactsTab(
                     }
                     if (routineList.size > todayRoutines.size) {
                         Text(
-                            text = if (showAllRoutines) "오늘 일과만 보기" else "전체 일과 ${routineList.size}개 보기 ›",
+                            text = if (showAllRoutines) "${todayWeekdayLabel}요일만 보기" else "모든 루틴 ${routineList.size}개 보기 ›",
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = SsudamColors.TextSecondary,
@@ -1906,38 +2021,24 @@ private fun MemoryFactsTab(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = if (selectedDate != null) {
-                                "${selectedDate.format(selectedDateFormatter)} 기록"
-                            } else {
-                                "일정·안부 기록"
-                            },
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = SsudamColors.TextPrimary,
-                            modifier = Modifier.padding(start = 2.dp),
-                        )
-                        if (selectedDate != null) {
-                            Text(
-                                text = "전체",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = SsudamColors.SagePrimary,
-                                modifier = Modifier
-                                    .clip(SsudamShapes.Capsule)
-                                    .background(SsudamColors.SageTint)
-                                    .clickable { onSelectedDateChange(null) }
-                                    .padding(horizontal = 8.dp, vertical = 3.dp),
-                            )
-                        }
-                    }
+                    Text(
+                        text = if (selectedDate != null) {
+                            selectedDate.format(selectedDateFormatter)
+                        } else {
+                            "일정·안부 기록"
+                        },
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = SsudamColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(start = 2.dp),
+                    )
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -2011,7 +2112,7 @@ private fun MemoryFactsTab(
                             onClick = { onSelectedCategoryChange(categoryKey) },
                         )
                     }
-                    if (selectedDate != null || selectedPeriod != HistoryPeriodFilter.ALL || bookmarkedOnly || appliedQuery.isNotEmpty() || selectedCategory != null) {
+                    if ((selectedDate != null && !calendarExpanded) || selectedPeriod != HistoryPeriodFilter.ALL || bookmarkedOnly || appliedQuery.isNotEmpty()) {
                         Text(
                             text = "초기화",
                             fontSize = 12.sp,
@@ -2845,11 +2946,11 @@ private fun MemoryFactsTab(
                         ) {
                             ROUTINE_WEEKDAY_LABELS.forEachIndexed { dayIndex, label ->
                                 val selected = dayIndex in routineWeekdaysInput
-                                Box(
+                                val dayStyle = routineWeekdayStyle(dayIndex)
+                                Surface(
                                     modifier = Modifier
-                                        .size(34.dp)
+                                        .size(30.dp)
                                         .clip(CircleShape)
-                                        .background(if (selected) SsudamColors.SagePrimary else SsudamColors.WallWarm)
                                         .clickable(enabled = busyRoutineId == null) {
                                             routineWeekdaysInput = if (selected) {
                                                 routineWeekdaysInput - dayIndex
@@ -2857,14 +2958,21 @@ private fun MemoryFactsTab(
                                                 routineWeekdaysInput + dayIndex
                                             }
                                         },
-                                    contentAlignment = Alignment.Center,
+                                    shape = CircleShape,
+                                    color = if (selected) dayStyle.contentColor else dayStyle.containerColor.copy(alpha = 0.55f),
+                                    border = if (selected) null else BorderStroke(1.dp, dayStyle.contentColor.copy(alpha = 0.22f)),
                                 ) {
-                                    Text(
-                                        text = label,
-                                        fontSize = 13.sp,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (selected) Color.White else SsudamColors.TextSecondary,
-                                    )
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = label,
+                                            fontSize = 12.sp,
+                                            lineHeight = 12.sp,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                                            color = if (selected) Color.White else dayStyle.contentColor,
+                                            textAlign = TextAlign.Center,
+                                            style = CENTERED_BADGE_TEXT_STYLE,
+                                        )
+                                    }
                                 }
                             }
                         }
