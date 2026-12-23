@@ -402,17 +402,17 @@ def build_live_system_instruction(
             "오늘 해야 할 일처럼 재촉하거나 첫 인사에서 먼저 꺼내지 말고, 어르신이 내일 일정·할 일을 물으실 때 함께 안내하세요."
         )
     if family_notes:
-        priority_notes = [note for note in family_notes if note.get("is_priority")]
+        greeting_notes = [note for note in family_notes if note.get("deliver_on_greeting")]
         remaining_notes = (
-            priority_notes[1:]
-            + [note for note in family_notes if not note.get("is_priority")]
+            greeting_notes[1:]
+            + [note for note in family_notes if not note.get("deliver_on_greeting")]
         )
-        if priority_notes:
-            lead = priority_notes[0]
+        if greeting_notes:
+            lead = greeting_notes[0]
             lead_line = f"1. ({_format_family_note_speaker(lead.get('author'))}) {lead['content']}"
             base = (
                 f"{base}\n\n"
-                f"[먼저 전할 가족 소식]\n보호자가 가장 먼저 전해 달라고 표시한 소식 1건입니다.\n{lead_line}\n"
+                f"[먼저 전할 가족 소식]\n보호자가 다음 대화 첫인사에 전해 달라고 지정한 소식 1건입니다.\n{lead_line}\n"
                 "첫 만남이든 재방문이든 첫인사에서 이 소식 1건을 가장 먼저 자연스러운 간접화법으로 전해 주세요. "
                 "'메모를 남기셨어요' 같은 딱딱한 표현은 피하고, 적힌 사실만 전하며 없는 내용을 추측해 덧붙이지 마세요."
             )
@@ -423,8 +423,8 @@ def build_live_system_instruction(
             )
             delivery_guide = (
                 "첫인사에 한꺼번에 몰아 말하지 말고, 대화가 이어질 때 자연스러운 틈에 하나씩 전해 주세요. "
-                if priority_notes
-                else ""
+                if greeting_notes
+                else "대화 중 자연스러운 틈에 순서대로 하나씩 전해 주세요. "
             )
             base = (
                 f"{base}\n\n"

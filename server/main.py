@@ -192,6 +192,13 @@ class FamilyNoteCreateRequest(BaseModel):
     content: str
     author: str = "가족"
     is_priority: bool = False
+    deliver_on_greeting: bool | None = None
+    expires_at: str | None = None
+    replace_greeting: bool = False
+
+
+class FamilyNoteResendRequest(BaseModel):
+    expires_at: str | None = None
 
 
 class MemoryFactUpdateRequest(BaseModel):
@@ -620,11 +627,19 @@ def create_family_note(request: FamilyNoteCreateRequest):
     if not content:
         raise HTTPException(status_code=422, detail="content must not be empty.")
     author = request.author.strip() or "가족"
-    return storage.create_family_note(
-        content=content,
-        author=author,
-        is_priority=request.is_priority,
-    )
+    try:
+        return storage.create_family_note(
+            content=content,
+            author=author,
+            is_priority=request.is_priority,
+            deliver_on_greeting=request.deliver_on_greeting,
+            expires_at=request.expires_at,
+            replace_greeting=request.replace_greeting,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    except storage.GreetingNoteConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
 
 
 @app.get("/v1/family-notes")
@@ -640,8 +655,16 @@ def delete_family_note(note_id: str):
 
 
 @app.post("/v1/family-notes/{note_id}/resend")
-def resend_family_note(note_id: str):
-    note = storage.reset_family_note_delivery(note_id)
+def resend_family_note(note_id: str, request: FamilyNoteResendRequest | None = None):
+    next_expires: str | None | object = (
+        request.expires_at
+        if request is not None and "expires_at" in request.model_fields_set
+        else storage._UNSET
+    )
+    try:
+        note = storage.reset_family_note_delivery(note_id, expires_at=next_expires)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
     if note is None:
         raise HTTPException(status_code=404, detail="Family note not found.")
     return note
