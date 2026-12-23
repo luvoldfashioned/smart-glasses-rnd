@@ -36,6 +36,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -659,7 +660,24 @@ class MainActivity : ComponentActivity() {
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                SsudamWordmark()
+                                SsudamWordmark(
+                                    modifier = if (BuildConfig.DEBUG) {
+                                        Modifier.pointerInput(Unit) {
+                                            detectTapGestures(
+                                                onLongPress = {
+                                                    showDevTools = !showDevTools
+                                                    Toast.makeText(
+                                                        this@MainActivity,
+                                                        if (showDevTools) "개발자 점검 도구 열림" else "개발자 점검 도구 닫힘",
+                                                        Toast.LENGTH_SHORT,
+                                                    ).show()
+                                                },
+                                            )
+                                        }
+                                    } else {
+                                        Modifier
+                                    },
+                                )
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -731,22 +749,31 @@ class MainActivity : ComponentActivity() {
                                     }
                                     val historyEnabled = !sessionState.active && !sessionState.starting && !sessionState.stopping
                                     Surface(
-                                        shape = RoundedCornerShape(50),
+                                        shape = SsudamShapes.SecondaryButton,
                                         color = if (historyEnabled) Color(0xF7FFFFFF) else Color(0x99FFFFFF),
-                                        shadowElevation = if (historyEnabled) 1.dp else 0.dp,
+                                        border = BorderStroke(1.dp, Color(0xFFE4E1D7)),
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(50))
+                                            .clip(SsudamShapes.SecondaryButton)
                                             .clickable(enabled = historyEnabled) {
                                                 showHistory = true
                                             },
                                     ) {
-                                        Text(
-                                            text = "보호자 관리",
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = if (historyEnabled) SsudamColors.SagePrimary else SsudamColors.TextSecondary,
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                        )
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            NotebookOutlineIcon(
+                                                tint = if (historyEnabled) SsudamColors.SagePrimary else SsudamColors.TextMuted,
+                                                size = 15.dp,
+                                            )
+                                            Text(
+                                                text = "보호자",
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (historyEnabled) SsudamColors.TextPrimary else SsudamColors.TextMuted,
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -756,8 +783,8 @@ class MainActivity : ComponentActivity() {
                                     Button(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .height(if (hasSheet) 58.dp else 64.dp),
-                                        shape = RoundedCornerShape(if (hasSheet) 18.dp else 20.dp),
+                                            .height(if (hasSheet) 56.dp else 60.dp),
+                                        shape = SsudamShapes.PrimaryButton,
                                         enabled = canToggleSession,
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = if (sessionState.active) {
@@ -1317,11 +1344,11 @@ class MainActivity : ComponentActivity() {
                                         color = Color(0xFF6B5B47),
                                     )
                                     primaryCta()
-                                    if (BuildConfig.DEBUG) {
-                                        TextButton(onClick = { showDevTools = !showDevTools }) {
+                                    if (BuildConfig.DEBUG && showDevTools) {
+                                        TextButton(onClick = { showDevTools = false }) {
                                             Text(
-                                                text = "개발자 점검 도구 ▾",
-                                                fontSize = 13.sp,
+                                                text = "개발자 점검 도구 접기 ▴",
+                                                fontSize = 12.sp,
                                                 color = SsudamColors.TextSecondary,
                                             )
                                         }

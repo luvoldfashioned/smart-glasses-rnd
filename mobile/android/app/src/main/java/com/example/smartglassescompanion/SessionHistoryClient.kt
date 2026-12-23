@@ -846,6 +846,8 @@ internal data class CalendarDaySummary(
     val factCount: Int,
     val routineCount: Int,
     val hasBookmarked: Boolean,
+    val hasBookmarkedSession: Boolean = false,
+    val hasBookmarkedFact: Boolean = false,
 )
 
 internal data class RoutineLogItem(
@@ -876,13 +878,26 @@ internal suspend fun fetchCalendarMonthSummary(month: String): List<CalendarDayS
         if (array != null) {
             for (index in 0 until array.length()) {
                 val item = array.optJSONObject(index) ?: continue
+                val sessionCount = item.optInt("session_count", 0)
+                val factCount = item.optInt("fact_count", 0)
+                val hasBookmarked = item.optBoolean("has_bookmarked", false)
                 list.add(
                     CalendarDaySummary(
                         date = item.optString("date"),
-                        sessionCount = item.optInt("session_count", 0),
-                        factCount = item.optInt("fact_count", 0),
+                        sessionCount = sessionCount,
+                        factCount = factCount,
                         routineCount = item.optInt("routine_count", 0),
-                        hasBookmarked = item.optBoolean("has_bookmarked", false),
+                        hasBookmarked = hasBookmarked,
+                        hasBookmarkedSession = if (item.has("has_bookmarked_session")) {
+                            item.optBoolean("has_bookmarked_session", false)
+                        } else {
+                            hasBookmarked && sessionCount > 0
+                        },
+                        hasBookmarkedFact = if (item.has("has_bookmarked_fact")) {
+                            item.optBoolean("has_bookmarked_fact", false)
+                        } else {
+                            hasBookmarked && factCount > 0
+                        },
                     )
                 )
             }

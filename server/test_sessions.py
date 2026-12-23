@@ -3372,6 +3372,8 @@ def test_calendar_month_summary_and_day_detail_api(tmp_path, monkeypatch):
     assert d24["fact_count"] == 1
     assert d24["routine_count"] == 1
     assert d24["has_bookmarked"] is True
+    assert d24["has_bookmarked_fact"] is True
+    assert d24["has_bookmarked_session"] is False
 
     day_resp = client.get("/v1/calendar/day?date=2026-12-24")
     assert day_resp.status_code == 200

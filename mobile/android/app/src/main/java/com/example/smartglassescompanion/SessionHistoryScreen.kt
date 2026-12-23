@@ -1,6 +1,11 @@
 package com.example.smartglassescompanion
 
 import android.os.Build
+import java.time.LocalDate
+import java.time.YearMonth
+import java.util.Locale
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -113,6 +118,8 @@ internal fun SessionHistoryScreen(
     embedded: Boolean = false,
     refreshTick: Int = 0,
     onDetailOpenChange: (Boolean) -> Unit = {},
+    selectedDate: LocalDate? = null,
+    onSelectedDateChange: ((LocalDate?) -> Unit)? = null,
     selectedPeriod: HistoryPeriodFilter? = null,
     onSelectedPeriodChange: ((HistoryPeriodFilter) -> Unit)? = null,
     bookmarkedOnly: Boolean? = null,
@@ -124,6 +131,18 @@ internal fun SessionHistoryScreen(
 ) {
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
+    var localDate by remember { mutableStateOf<LocalDate?>(null) }
+    val activeDate = if (onSelectedDateChange != null) selectedDate else localDate
+    val updateDate: (LocalDate?) -> Unit = { value ->
+        if (onSelectedDateChange != null) onSelectedDateChange(value) else localDate = value
+    }
+    var periodMenuOpen by remember { mutableStateOf(false) }
+    var showCalendar by remember { mutableStateOf(false) }
+    var calendarMonth by remember { mutableStateOf(YearMonth.now()) }
+    var calendarSummaries by remember { mutableStateOf<Map<String, CalendarDaySummary>>(emptyMap()) }
+    var calendarSeq by remember { mutableIntStateOf(0) }
+    val monthFormatter = remember { DateTimeFormatter.ofPattern("yyyy-MM") }
+    val shortDateFormatter = remember { DateTimeFormatter.ofPattern("M월 d일", Locale.KOREAN) }
     var sessions by remember { mutableStateOf<List<SessionSummaryItem>?>(null) }
     var localPeriod by remember { mutableStateOf(HistoryPeriodFilter.ALL) }
     var localBookmarkedOnly by remember { mutableStateOf(false) }
@@ -150,6 +169,7 @@ internal fun SessionHistoryScreen(
     var isLoadingMore by remember { mutableStateOf(false) }
     var loadSeq by remember { mutableIntStateOf(0) }
     var busyBookmarkId by remember { mutableStateOf<String?>(null) }
+    var showSearchBar by remember { mutableStateOf(false) }
     var selectedDetail by remember { mutableStateOf<SessionDetail?>(null) }
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -173,7 +193,7 @@ internal fun SessionHistoryScreen(
         }
         errorMessage = null
         scope.launch {
-            val (dateFrom, dateTo) = resolvePeriodDateRange(requestPeriod)
+            val (dateFrom, dateTo) = activeDate?.toString()?.let { it to it } ?: resolvePeriodDateRange(requestPeriod)
             val loaded = queryServerSessions(
                 limit = 20,
                 offset = offset,
@@ -199,9 +219,18 @@ internal fun SessionHistoryScreen(
         }
     }
 
-    LaunchedEffect(refreshTick, activePeriod, activeBookmarkedOnly, activeAppliedQuery) {
+    LaunchedEffect(refreshTick, activePeriod, activeDate, activeBookmarkedOnly, activeAppliedQuery) {
         selectedIds = emptySet()
         loadSessions(append = false)
+    }
+
+    LaunchedEffect(calendarMonth, refreshTick) {
+        val seq = ++calendarSeq
+        val loaded = fetchCalendarMonthSummary(calendarMonth.format(monthFormatter))
+        if (seq != calendarSeq) return@LaunchedEffect
+        if (loaded != null) {
+            calendarSummaries = loaded.associateBy { it.date }
+        }
     }
 
     LaunchedEffect(selectedDetail != null) {
@@ -244,41 +273,16 @@ internal fun SessionHistoryScreen(
     ) {
         if (detail == null) {
             if (!embedded) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                SsudamTopBar(
+                    title = "지난 이야기",
+                    onBack = onClose,
                 ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    SsudamIconButton(
+                        contentDescription = "새로고침",
+                        enabled = !isLoading,
+                        onClick = { loadSessions() },
                     ) {
-                        SsudamAvatarBadge(size = 32.dp)
-                        Text(
-                            text = "지난 이야기",
-                            fontSize = 24.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = SsudamColors.SagePrimary,
-                        )
-                    }
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        HistoryPillButton(
-                            label = "새로고침",
-                            containerColor = SsudamColors.CardSurface,
-                            contentColor = SsudamColors.TextPrimary,
-                            elevated = true,
-                            enabled = !isLoading,
-                            onClick = { loadSessions() },
-                        )
-                        HistoryPillButton(
-                            label = "닫기",
-                            containerColor = SsudamColors.SagePrimary,
-                            contentColor = Color.White,
-                            onClick = onClose,
-                        )
+                        RefreshIcon(tint = SsudamColors.TextPrimary)
                     }
                 }
             }
@@ -310,7 +314,7 @@ internal fun SessionHistoryScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = if (allSelected) "전체 해제" else "전체 선택",
+                                text = if (allSelected) "선택 해제" else "불러온 항목 선택",
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = SsudamColors.SagePrimary,
@@ -350,101 +354,184 @@ internal fun SessionHistoryScreen(
                 }
             }
 
+            val hasActiveFilter = activeDate != null ||
+                activePeriod != HistoryPeriodFilter.ALL ||
+                activeBookmarkedOnly ||
+                activeAppliedQuery.isNotEmpty()
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    HistoryPeriodFilter.entries.forEach { period ->
-                        val active = period == activePeriod
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = if (active) SsudamColors.SageTint else Color.Transparent,
-                            border = BorderStroke(
-                                1.dp,
-                                if (active) SsudamColors.SagePrimary else Color(0xFFE6E2D8),
-                            ),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .clickable { updatePeriod(period) },
-                        ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box {
+                            val periodLabel = when {
+                                activeDate != null -> activeDate.format(shortDateFormatter)
+                                activePeriod == HistoryPeriodFilter.ALL -> "전체 기간"
+                                else -> activePeriod.label
+                            }
+                            val periodActive = activeDate != null || activePeriod != HistoryPeriodFilter.ALL
+                            Surface(
+                                shape = SsudamShapes.Capsule,
+                                color = if (periodActive) SsudamColors.SageTint else SsudamColors.CardSurface,
+                                border = if (periodActive) BorderStroke(1.dp, SsudamColors.SagePrimary) else BorderStroke(1.dp, SsudamColors.SubtleDivider),
+                                modifier = Modifier
+                                    .clip(SsudamShapes.Capsule)
+                                    .clickable { periodMenuOpen = true },
+                            ) {
+                                Text(
+                                    text = "$periodLabel ▾",
+                                    fontSize = 13.sp,
+                                    fontWeight = if (periodActive) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (periodActive) SsudamColors.SagePrimary else SsudamColors.TextPrimary,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                )
+                            }
+                            DropdownMenu(expanded = periodMenuOpen, onDismissRequest = { periodMenuOpen = false }) {
+                                HistoryPeriodFilter.entries.forEach { period ->
+                                    DropdownMenuItem(
+                                        text = { Text(if (period == HistoryPeriodFilter.ALL) "전체 기간" else period.label) },
+                                        onClick = {
+                                            updateDate(null)
+                                            updatePeriod(period)
+                                            periodMenuOpen = false
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                        SsudamFilterChip(
+                            label = if (activeBookmarkedOnly) "★ 중요만" else "★ 중요",
+                            selected = activeBookmarkedOnly,
+                            accentStyle = SsudamTagStyle(SsudamColors.TagBookmarkBg, SsudamColors.TagBookmarkFg),
+                            onClick = { updateBookmarkedOnly(!activeBookmarkedOnly) },
+                        )
+                        if (hasActiveFilter) {
                             Text(
-                                text = period.label,
+                                text = "초기화",
                                 fontSize = 12.sp,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                color = if (active) SsudamColors.SagePrimary else SsudamColors.TextSecondary,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                fontWeight = FontWeight.SemiBold,
+                                color = SsudamColors.TextMuted,
+                                modifier = Modifier
+                                    .clip(SsudamShapes.Tag)
+                                    .clickable {
+                                        updateDate(null)
+                                        updatePeriod(HistoryPeriodFilter.ALL)
+                                        updateBookmarkedOnly(false)
+                                        updateSearchInput("")
+                                        updateAppliedQuery("")
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 6.dp),
                             )
                         }
                     }
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = if (activeBookmarkedOnly) Color(0xFFFFF4DF) else Color.Transparent,
-                        border = BorderStroke(
-                            1.dp,
-                            if (activeBookmarkedOnly) Color(0xFFD69E2E) else Color(0xFFE6E2D8),
-                        ),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .clickable { updateBookmarkedOnly(!activeBookmarkedOnly) },
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            text = if (activeBookmarkedOnly) "★ 중요만" else "☆ 중요",
-                            fontSize = 12.sp,
-                            fontWeight = if (activeBookmarkedOnly) FontWeight.Bold else FontWeight.Medium,
-                            color = if (activeBookmarkedOnly) Color(0xFF9A6A10) else SsudamColors.TextSecondary,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        )
+                        SsudamIconButton(
+                            contentDescription = if (showCalendar) "달력 닫기" else "달력 열기",
+                            active = showCalendar,
+                            onClick = { showCalendar = !showCalendar },
+                        ) {
+                            CalendarOutlineIcon(
+                                tint = if (showCalendar) {
+                                    SsudamColors.SagePrimary
+                                } else {
+                                    SsudamColors.TextSecondary
+                                },
+                            )
+                        }
+                        SsudamIconButton(
+                            contentDescription = "검색",
+                            active = showSearchBar || activeAppliedQuery.isNotEmpty(),
+                            onClick = { showSearchBar = !showSearchBar },
+                        ) {
+                            SearchIcon(
+                                tint = if (showSearchBar || activeAppliedQuery.isNotEmpty()) {
+                                    SsudamColors.SagePrimary
+                                } else {
+                                    SsudamColors.TextSecondary
+                                },
+                            )
+                        }
                     }
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    OutlinedTextField(
-                        value = activeSearchInput,
-                        onValueChange = { updateSearchInput(it.replace("\n", "")) },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                        placeholder = {
-                            Text(
-                                text = "대화 요약 검색",
-                                fontSize = 14.sp,
-                                color = SsudamColors.TextSecondary.copy(alpha = 0.5f),
-                            )
+                AnimatedVisibility(visible = showCalendar) {
+                    InlineCaregiverCalendarCard(
+                        currentMonth = calendarMonth,
+                        selectedDate = activeDate,
+                        daySummaries = calendarSummaries,
+                        expanded = true,
+                        onMonthChange = { nextMonth ->
+                            calendarMonth = nextMonth
+                            if (activeDate != null) {
+                                updateDate(nextMonth.atDay(activeDate.dayOfMonth.coerceAtMost(nextMonth.lengthOfMonth())))
+                            }
                         },
-                        shape = RoundedCornerShape(14.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = SsudamColors.SagePrimary,
-                            unfocusedBorderColor = SsudamColors.CardBorder,
-                            focusedTextColor = SsudamColors.TextPrimary,
-                            unfocusedTextColor = SsudamColors.TextPrimary,
-                        ),
+                        onSelectDate = { date ->
+                            updateDate(date)
+                            if (date != null) {
+                                updatePeriod(HistoryPeriodFilter.ALL)
+                            }
+                        },
+                        onToggleExpanded = { showCalendar = false },
+                        mode = CalendarDisplayMode.HISTORY,
                     )
-                    HistoryPillButton(
-                        label = "검색",
-                        containerColor = SsudamColors.SagePrimary,
-                        contentColor = Color.White,
-                        onClick = { updateAppliedQuery(activeSearchInput.trim()) },
-                    )
-                    if (activeAppliedQuery.isNotEmpty() || activeSearchInput.isNotEmpty()) {
-                        Text(
-                            text = "초기화",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = SsudamColors.TextSecondary,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable {
-                                    updateSearchInput("")
-                                    updateAppliedQuery("")
-                                }
-                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                }
+                AnimatedVisibility(visible = showSearchBar || activeAppliedQuery.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = activeSearchInput,
+                            onValueChange = { updateSearchInput(it.replace("\n", "")) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                            placeholder = {
+                                Text(
+                                    text = "대화 요약 검색",
+                                    fontSize = 14.sp,
+                                    color = SsudamColors.TextMuted,
+                                )
+                            },
+                            shape = SsudamShapes.Input,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = SsudamColors.SagePrimary,
+                                unfocusedBorderColor = SsudamColors.SubtleDivider,
+                                focusedContainerColor = SsudamColors.CardSurface,
+                                unfocusedContainerColor = SsudamColors.CardSurface,
+                                focusedTextColor = SsudamColors.TextPrimary,
+                                unfocusedTextColor = SsudamColors.TextPrimary,
+                            ),
                         )
+                        SsudamSmallActionButton(
+                            label = "검색",
+                            primary = true,
+                            onClick = { updateAppliedQuery(activeSearchInput.trim()) },
+                        )
+                        if (activeAppliedQuery.isNotEmpty() || activeSearchInput.isNotEmpty()) {
+                            Text(
+                                text = "초기화",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = SsudamColors.TextSecondary,
+                                modifier = Modifier
+                                    .clip(SsudamShapes.Tag)
+                                    .clickable {
+                                        updateSearchInput("")
+                                        updateAppliedQuery("")
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -467,55 +554,19 @@ internal fun SessionHistoryScreen(
 
             when {
                 isLoading && sessions == null -> {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(20.dp),
-                        color = SsudamColors.CardSurface,
-                        border = BorderStroke(1.dp, Color(0xFFE6E2D8)),
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 24.dp, vertical = 32.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            SsudamAvatarBadge(size = 56.dp)
-                            Text(
-                                text = "이야기를 불러오고 있어요...",
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = SsudamColors.TextSecondary,
-                                textAlign = TextAlign.Center,
-                            )
-                        }
-                    }
+                    SsudamEmptyState(title = "이야기를 불러오고 있어요...")
                 }
                 sessions?.isEmpty() == true -> {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(20.dp),
-                        color = SsudamColors.CardSurface,
-                        border = BorderStroke(1.dp, Color(0xFFE6E2D8)),
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 24.dp, vertical = 32.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            SsudamAvatarBadge(size = 56.dp)
-                            Text(
-                                text = "아직 담긴 이야기가 없어요\n오늘 첫 이야기를 나눠 볼까요?",
-                                fontSize = 17.sp,
-                                lineHeight = 25.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = SsudamColors.TextSecondary,
-                                textAlign = TextAlign.Center,
-                            )
-                        }
-                    }
+                    SsudamEmptyState(
+                        title = if (activeDate == null && activePeriod == HistoryPeriodFilter.ALL && !activeBookmarkedOnly && activeAppliedQuery.isBlank()) {
+                            "아직 담긴 이야기가 없어요"
+                        } else {
+                            "선택한 조건의 이야기가 없어요"
+                        },
+                        subtitle = if (activeDate == null && activePeriod == HistoryPeriodFilter.ALL && !activeBookmarkedOnly && activeAppliedQuery.isBlank()) {
+                            "오늘 첫 이야기를 나눠 볼까요?"
+                        } else null,
+                    )
                 }
                 else -> {
                     LazyColumn(
@@ -523,7 +574,32 @@ internal fun SessionHistoryScreen(
                         contentPadding = PaddingValues(bottom = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        items(sessions.orEmpty(), key = { it.sessionId }) { item ->
+                        sessions.orEmpty().groupBy { session ->
+                            formatSessionTime(session.startedAt).substringBeforeLast(" ")
+                        }.forEach { (date, dailySessions) ->
+                            item(key = "history_day_$date") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 6.dp, start = 2.dp, end = 2.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = date,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = SsudamColors.TextPrimary,
+                                    )
+                                    Text(
+                                        text = "${dailySessions.size}건",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = SsudamColors.TextMuted,
+                                    )
+                                }
+                            }
+                            items(dailySessions, key = { it.sessionId }) { item ->
                             val isSelected = item.sessionId in selectedIds
                             val cardBg by animateColorAsState(
                                 targetValue = if (isSelected) SsudamColors.SageTint else SsudamColors.CardSurface,
@@ -539,7 +615,7 @@ internal fun SessionHistoryScreen(
                                 modifier = Modifier
                                     .animateItem()
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(20.dp))
+                                    .clip(SsudamShapes.ItemCard)
                                     .combinedClickable(
                                         enabled = !isDeleting,
                                         onLongClick = {
@@ -572,9 +648,13 @@ internal fun SessionHistoryScreen(
                                             }
                                         },
                                     ),
-                                shape = RoundedCornerShape(20.dp),
+                                shape = SsudamShapes.ItemCard,
                                 color = cardBg,
-                                border = BorderStroke(1.dp, cardBorder),
+                                border = when {
+                                    isSelected -> BorderStroke(1.5.dp, SsudamColors.SagePrimary)
+                                    item.isBookmarked -> BorderStroke(1.dp, Color(0xFFEDD99B))
+                                    else -> null
+                                },
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -627,17 +707,14 @@ internal fun SessionHistoryScreen(
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
+                                            val hasSummary = item.summary.isNotBlank()
                                             Row(
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
                                             ) {
-                                                Text(
-                                                    text = if (item.isBookmarked) "★" else "☆",
-                                                    fontSize = 16.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = if (item.isBookmarked) Color(0xFFD69E2E) else SsudamColors.TextSecondary.copy(alpha = 0.55f),
+                                                Box(
                                                     modifier = Modifier
-                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .clip(SsudamShapes.Circle)
                                                         .clickable(enabled = !selectionMode && !isDeleting && busyBookmarkId == null) {
                                                             scope.launch {
                                                                 busyBookmarkId = item.sessionId
@@ -655,32 +732,45 @@ internal fun SessionHistoryScreen(
                                                                 busyBookmarkId = null
                                                             }
                                                         }
-                                                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                                                        .padding(3.dp),
+                                                ) {
+                                                    StarIcon(
+                                                        filled = item.isBookmarked,
+                                                        tint = if (item.isBookmarked) SsudamColors.TagBookmarkFg else SsudamColors.TextMuted,
+                                                        size = 17.dp,
+                                                    )
+                                                }
+                                                SsudamTag(
+                                                    label = formatSessionTime(item.startedAt).substringAfterLast(" "),
+                                                    style = if (hasSummary) {
+                                                        SsudamTagStyle(SsudamColors.SageTint, SsudamColors.SagePrimary)
+                                                    } else {
+                                                        SsudamTagStyle(SsudamColors.TagNeutralBg, SsudamColors.TagNeutralFg)
+                                                    },
                                                 )
-                                                Text(
-                                                    text = formatSessionTime(item.startedAt),
-                                                    fontSize = 13.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = SsudamColors.SagePrimary,
+                                                SsudamTag(
+                                                    label = if (item.turnCount > 0) "대화 ${item.turnCount}번" else "응답 없음",
+                                                    style = SsudamTagStyle(SsudamColors.TagNeutralBg, SsudamColors.TextSecondary),
                                                 )
                                             }
                                             Text(
-                                                text = "대화 ${item.turnCount}번",
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                color = SsudamColors.TextSecondary,
+                                                text = "›",
+                                                fontSize = 18.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = SsudamColors.TextMuted,
                                             )
                                         }
                                         Text(
-                                            text = item.summary.ifBlank { "요약 없음" },
-                                            fontSize = 16.sp,
-                                            lineHeight = 24.sp,
-                                            fontWeight = FontWeight.Normal,
-                                            color = SsudamColors.TextPrimary,
+                                            text = item.summary.ifBlank { if (item.turnCount == 0) "응답 없이 종료됨" else "대화 요약 없음" },
+                                            fontSize = if (item.summary.isNotBlank()) 15.5.sp else 14.sp,
+                                            lineHeight = if (item.summary.isNotBlank()) 23.sp else 20.sp,
+                                            fontWeight = if (item.summary.isNotBlank()) FontWeight.Medium else FontWeight.Normal,
+                                            color = if (item.summary.isNotBlank()) SsudamColors.TextPrimary else SsudamColors.TextMuted,
                                         )
                                     }
                                 }
                             }
+                        }
                         }
                         if (sessionsHasMore) {
                             item(key = "sessions_load_more") {
@@ -875,7 +965,7 @@ internal fun SessionHistoryScreen(
             },
             text = {
                 Text(
-                    text = "지우면 목록에서 사라지고 다음 대화 기억에서도 제외됩니다.",
+                    text = "이 이야기에서 저장된 안부·일정 기록도 함께 삭제되며 다음 대화 기억에서도 제외됩니다.",
                     fontSize = 15.sp,
                     lineHeight = 22.sp,
                 )

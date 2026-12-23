@@ -4,6 +4,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.Typography
@@ -26,6 +28,7 @@ import androidx.compose.ui.unit.sp
 
 internal object SsudamColors {
     val PaperBg = Color(0xFFF6F5F0)
+    val CaregiverBg = Color(0xFFF5F6F8)
     val WallWarm = Color(0xFFF1EEE4)
     val CardSurface = Color(0xFFFFFFFF)
     val CardBorder = Color(0xFFE2E5DD)
@@ -44,9 +47,80 @@ internal object SsudamColors {
     val GlassesFrame = Color(0xFF1E3A32)
     val TextPrimary = Color(0xFF1D2421)
     val TextSecondary = Color(0xFF5A6661)
+    val TextMuted = Color(0xFF8C9691)
+    val SubtleDivider = Color(0xFFF0EDE6)
     val StatusConnected = Color(0xFF2E9E5B)
     val StatusPending = Color(0xFFD99B26)
     val StatusDisconnected = Color(0xFFA8ADA9)
+
+    val TagScheduleBg = Color(0xFFE6F0EC)
+    val TagScheduleFg = Color(0xFF265649)
+    val TagMedicationBg = Color(0xFFFCEBE7)
+    val TagMedicationFg = Color(0xFFB8452D)
+    val TagMealBg = Color(0xFFFFF3DC)
+    val TagMealFg = Color(0xFF94620E)
+    val TagPreferenceBg = Color(0xFFE8EFF7)
+    val TagPreferenceFg = Color(0xFF345B87)
+    val TagBookmarkBg = Color(0xFFFFF6DB)
+    val TagBookmarkFg = Color(0xFFC58B16)
+    val TagNeutralBg = Color(0xFFEFEDE7)
+    val TagNeutralFg = Color(0xFF5A6661)
+
+    val AuthorDaughterBg = Color(0xFFFCECF0)
+    val AuthorDaughterFg = Color(0xFFA83E5B)
+    val AuthorSonBg = Color(0xFFE7EFF8)
+    val AuthorSonFg = Color(0xFF2F5B8A)
+    val AuthorCaregiverBg = Color(0xFFE6F0EC)
+    val AuthorCaregiverFg = Color(0xFF265649)
+    val AuthorCustomBg = Color(0xFFF3ECFA)
+    val AuthorCustomFg = Color(0xFF62438C)
+}
+
+internal object SsudamShapes {
+    val SectionCard = RoundedCornerShape(20.dp)
+    val ItemCard = RoundedCornerShape(16.dp)
+    val PrimaryButton = RoundedCornerShape(15.dp)
+    val SecondaryButton = RoundedCornerShape(12.dp)
+    val Input = RoundedCornerShape(13.dp)
+    val Tag = RoundedCornerShape(7.dp)
+    val Capsule = RoundedCornerShape(50)
+    val Circle = CircleShape
+}
+
+internal object SsudamSpacing {
+    val ScreenHorizontal = 20.dp
+    val ScreenVertical = 12.dp
+    val SectionGap = 14.dp
+    val CardPaddingHorizontal = 18.dp
+    val CardPaddingVertical = 16.dp
+    val ItemGap = 10.dp
+    val MinTouchTarget = 48.dp
+}
+
+internal data class SsudamTagStyle(
+    val containerColor: Color,
+    val contentColor: Color,
+)
+
+internal fun categoryTagStyle(category: String): SsudamTagStyle = when (category) {
+    "schedule" -> SsudamTagStyle(SsudamColors.TagScheduleBg, SsudamColors.TagScheduleFg)
+    "medication" -> SsudamTagStyle(SsudamColors.TagMedicationBg, SsudamColors.TagMedicationFg)
+    "meal" -> SsudamTagStyle(SsudamColors.TagMealBg, SsudamColors.TagMealFg)
+    "preference" -> SsudamTagStyle(SsudamColors.TagPreferenceBg, SsudamColors.TagPreferenceFg)
+    else -> SsudamTagStyle(SsudamColors.TagNeutralBg, SsudamColors.TagNeutralFg)
+}
+
+internal fun authorTagStyle(author: String): SsudamTagStyle {
+    val normalized = author.trim()
+    return when {
+        normalized.contains("딸") || normalized.contains("따님") ->
+            SsudamTagStyle(SsudamColors.AuthorDaughterBg, SsudamColors.AuthorDaughterFg)
+        normalized.contains("아들") || normalized.contains("아드님") ->
+            SsudamTagStyle(SsudamColors.AuthorSonBg, SsudamColors.AuthorSonFg)
+        normalized == "보호자" || normalized == "가족" ->
+            SsudamTagStyle(SsudamColors.AuthorCaregiverBg, SsudamColors.AuthorCaregiverFg)
+        else -> SsudamTagStyle(SsudamColors.AuthorCustomBg, SsudamColors.AuthorCustomFg)
+    }
 }
 
 internal val SsudamFontFamily = FontFamily(
@@ -59,21 +133,21 @@ internal val SsudamFontFamily = FontFamily(
 
 private val BaseTypography = Typography()
 private val SsudamTypography = Typography(
-    displayLarge = BaseTypography.displayLarge.copy(fontFamily = SsudamFontFamily),
-    displayMedium = BaseTypography.displayMedium.copy(fontFamily = SsudamFontFamily),
-    displaySmall = BaseTypography.displaySmall.copy(fontFamily = SsudamFontFamily),
-    headlineLarge = BaseTypography.headlineLarge.copy(fontFamily = SsudamFontFamily),
-    headlineMedium = BaseTypography.headlineMedium.copy(fontFamily = SsudamFontFamily),
-    headlineSmall = BaseTypography.headlineSmall.copy(fontFamily = SsudamFontFamily),
-    titleLarge = BaseTypography.titleLarge.copy(fontFamily = SsudamFontFamily),
-    titleMedium = BaseTypography.titleMedium.copy(fontFamily = SsudamFontFamily),
-    titleSmall = BaseTypography.titleSmall.copy(fontFamily = SsudamFontFamily),
-    bodyLarge = BaseTypography.bodyLarge.copy(fontFamily = SsudamFontFamily),
-    bodyMedium = BaseTypography.bodyMedium.copy(fontFamily = SsudamFontFamily),
-    bodySmall = BaseTypography.bodySmall.copy(fontFamily = SsudamFontFamily),
-    labelLarge = BaseTypography.labelLarge.copy(fontFamily = SsudamFontFamily),
-    labelMedium = BaseTypography.labelMedium.copy(fontFamily = SsudamFontFamily),
-    labelSmall = BaseTypography.labelSmall.copy(fontFamily = SsudamFontFamily),
+    displayLarge = BaseTypography.displayLarge.copy(fontFamily = FontFamily.SansSerif),
+    displayMedium = BaseTypography.displayMedium.copy(fontFamily = FontFamily.SansSerif),
+    displaySmall = BaseTypography.displaySmall.copy(fontFamily = FontFamily.SansSerif),
+    headlineLarge = BaseTypography.headlineLarge.copy(fontFamily = FontFamily.SansSerif),
+    headlineMedium = BaseTypography.headlineMedium.copy(fontFamily = FontFamily.SansSerif),
+    headlineSmall = BaseTypography.headlineSmall.copy(fontFamily = FontFamily.SansSerif),
+    titleLarge = BaseTypography.titleLarge.copy(fontFamily = FontFamily.SansSerif),
+    titleMedium = BaseTypography.titleMedium.copy(fontFamily = FontFamily.SansSerif),
+    titleSmall = BaseTypography.titleSmall.copy(fontFamily = FontFamily.SansSerif),
+    bodyLarge = BaseTypography.bodyLarge.copy(fontFamily = FontFamily.SansSerif),
+    bodyMedium = BaseTypography.bodyMedium.copy(fontFamily = FontFamily.SansSerif),
+    bodySmall = BaseTypography.bodySmall.copy(fontFamily = FontFamily.SansSerif),
+    labelLarge = BaseTypography.labelLarge.copy(fontFamily = FontFamily.SansSerif),
+    labelMedium = BaseTypography.labelMedium.copy(fontFamily = FontFamily.SansSerif),
+    labelSmall = BaseTypography.labelSmall.copy(fontFamily = FontFamily.SansSerif),
 )
 
 private val SsudamLightColorScheme = lightColorScheme(
@@ -130,6 +204,7 @@ internal fun SsudamWordmark(modifier: Modifier = Modifier) {
         }
         Text(
             text = "쓰담",
+            fontFamily = SsudamFontFamily,
             fontSize = 25.sp,
             fontWeight = FontWeight.ExtraBold,
             letterSpacing = (-0.5).sp,

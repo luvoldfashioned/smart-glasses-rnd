@@ -1,7 +1,8 @@
 package com.example.smartglassescompanion
 
 import android.app.DatePickerDialog
-import android.app.TimePickerDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import java.util.Calendar
 import android.content.Context
 import android.content.SharedPreferences
@@ -9,6 +10,7 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.util.Locale
@@ -22,6 +24,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -55,6 +58,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,12 +72,16 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import kotlinx.coroutines.launch
 
 private enum class CaregiverTab(val label: String) {
@@ -102,25 +110,24 @@ internal fun CaregiverDashboardScreen(onClose: () -> Unit) {
     val pagerState = rememberPagerState(initialPage = 0) { CaregiverTab.entries.size }
     val selectedTab = CaregiverTab.entries[pagerState.currentPage]
     var isHistoryDetailOpen by remember { mutableStateOf(false) }
-    var isCalendarOpen by remember { mutableStateOf(false) }
     var notesRefreshTick by remember { mutableIntStateOf(0) }
     var factsRefreshTick by remember { mutableIntStateOf(0) }
     var historyRefreshTick by remember { mutableIntStateOf(0) }
     var notesStatusFilter by remember { mutableStateOf(FamilyNoteStatusFilter.ALL) }
     var factsCategory by remember { mutableStateOf<String?>(null) }
     var factsPeriod by remember { mutableStateOf(HistoryPeriodFilter.ALL) }
+    var factsSelectedDate by remember { mutableStateOf<LocalDate?>(null) }
+    var factsCalendarMonth by remember { mutableStateOf(YearMonth.now()) }
+    var factsCalendarExpanded by remember { mutableStateOf(false) }
+    var showTutorial by remember { mutableStateOf(false) }
     var factsBookmarkedOnly by remember { mutableStateOf(false) }
     var factsSearchInput by remember { mutableStateOf("") }
     var factsAppliedQuery by remember { mutableStateOf("") }
+    var historyDate by remember { mutableStateOf<LocalDate?>(null) }
     var historyPeriod by remember { mutableStateOf(HistoryPeriodFilter.ALL) }
     var historyBookmarkedOnly by remember { mutableStateOf(false) }
     var historySearchInput by remember { mutableStateOf("") }
     var historyAppliedQuery by remember { mutableStateOf("") }
-
-    if (isCalendarOpen) {
-        CaregiverCalendarScreen(onClose = { isCalendarOpen = false })
-        return
-    }
 
     BackHandler {
         onClose()
@@ -129,42 +136,30 @@ internal fun CaregiverDashboardScreen(onClose: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .background(SsudamColors.CaregiverBg)
             .safeDrawingPadding()
-            .padding(horizontal = 20.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+            .padding(horizontal = SsudamSpacing.ScreenHorizontal, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+        SsudamTopBar(
+            title = "보호자 관리",
+            onBack = onClose,
         ) {
             Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                SsudamAvatarBadge(size = 32.dp)
-                Text(
-                    text = "보호자 관리",
-                    fontSize = 23.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = SsudamColors.SagePrimary,
-                )
-            }
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                HistoryPillButton(
-                    label = "달력",
-                    containerColor = SsudamColors.SageTint,
-                    contentColor = SsudamColors.SagePrimary,
-                    onClick = { isCalendarOpen = true },
-                )
-                HistoryPillButton(
-                    label = "새로고침",
-                    containerColor = SsudamColors.CardSurface,
-                    contentColor = SsudamColors.TextPrimary,
-                    elevated = true,
+                SsudamIconButton(
+                    contentDescription = "사용 안내",
+                    active = showTutorial,
+                    onClick = { showTutorial = true },
+                ) {
+                    HelpCircleIcon(
+                        tint = if (showTutorial) SsudamColors.SagePrimary else SsudamColors.TextSecondary,
+                    )
+                }
+                SsudamIconButton(
+                    contentDescription = "새로고침",
                     onClick = {
                         when (selectedTab) {
                             CaregiverTab.NOTES -> notesRefreshTick += 1
@@ -172,81 +167,28 @@ internal fun CaregiverDashboardScreen(onClose: () -> Unit) {
                             CaregiverTab.HISTORY -> historyRefreshTick += 1
                         }
                     },
-                )
-                HistoryPillButton(
-                    label = "닫기",
-                    containerColor = SsudamColors.SagePrimary,
-                    contentColor = Color.White,
-                    onClick = onClose,
-                )
-            }
-        }
-
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(50),
-            color = SsudamColors.WallWarm,
-            border = BorderStroke(1.dp, Color(0xFFE8E3D8)),
-        ) {
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(4.dp),
-            ) {
-                val tabWidth = maxWidth / CaregiverTab.entries.size
-                val pageFraction = (pagerState.currentPage + pagerState.currentPageOffsetFraction)
-                    .coerceIn(0f, (CaregiverTab.entries.size - 1).toFloat())
-                val indicatorOffset = tabWidth * pageFraction
-                Surface(
-                    modifier = Modifier
-                        .offset(x = indicatorOffset)
-                        .width(tabWidth)
-                        .height(38.dp),
-                    shape = RoundedCornerShape(50),
-                    color = SsudamColors.CardSurface,
-                    border = BorderStroke(1.dp, Color(0xFFE6E2D8)),
-                ) {}
-                Row(modifier = Modifier.fillMaxWidth()) {
-                    CaregiverTab.entries.forEach { tab ->
-                        val selected = tab == selectedTab
-                        val tabText by animateColorAsState(
-                            targetValue = if (selected) SsudamColors.SagePrimary else SsudamColors.TextSecondary,
-                            animationSpec = tween(180),
-                            label = "tabText",
-                        )
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(38.dp)
-                                .clip(RoundedCornerShape(50))
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
-                                ) {
-                                    scope.launch {
-                                        pagerState.animateScrollToPage(
-                                            page = tab.ordinal,
-                                            animationSpec = spring(
-                                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                                stiffness = Spring.StiffnessMediumLow,
-                                            ),
-                                        )
-                                    }
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = tab.label,
-                                fontSize = 14.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = tabText,
-                                textAlign = TextAlign.Center,
-                            )
-                        }
-                    }
+                ) {
+                    RefreshIcon(tint = SsudamColors.TextPrimary)
                 }
             }
         }
+
+        SsudamUnderlineTabs(
+            labels = CaregiverTab.entries.map { it.label },
+            selectedIndex = pagerState.currentPage,
+            pageFraction = pagerState.currentPage + pagerState.currentPageOffsetFraction,
+            onSelect = { targetIndex ->
+                scope.launch {
+                    pagerState.animateScrollToPage(
+                        page = targetIndex,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMediumLow,
+                        ),
+                    )
+                }
+            },
+        )
 
         HorizontalPager(
             state = pagerState,
@@ -268,6 +210,24 @@ internal fun CaregiverDashboardScreen(onClose: () -> Unit) {
                     onSelectedCategoryChange = { factsCategory = it },
                     selectedPeriod = factsPeriod,
                     onSelectedPeriodChange = { factsPeriod = it },
+                    selectedDate = factsSelectedDate,
+                    onSelectedDateChange = { factsSelectedDate = it; factsPeriod = HistoryPeriodFilter.ALL },
+                    onOpenHistory = { date ->
+                        historyDate = date
+                        historyBookmarkedOnly = false
+                        historySearchInput = ""
+                        historyAppliedQuery = ""
+                        scope.launch { pagerState.animateScrollToPage(CaregiverTab.HISTORY.ordinal) }
+                    },
+                    calendarMonth = factsCalendarMonth,
+                    onCalendarMonthChange = { month ->
+                        factsSelectedDate = factsSelectedDate?.let { date ->
+                            month.atDay(date.dayOfMonth.coerceAtMost(month.lengthOfMonth()))
+                        }
+                        factsCalendarMonth = month
+                    },
+                    calendarExpanded = factsCalendarExpanded,
+                    onCalendarExpandedChange = { factsCalendarExpanded = it },
                     bookmarkedOnly = factsBookmarkedOnly,
                     onBookmarkedOnlyChange = { factsBookmarkedOnly = it },
                     searchInput = factsSearchInput,
@@ -280,6 +240,8 @@ internal fun CaregiverDashboardScreen(onClose: () -> Unit) {
                     embedded = true,
                     refreshTick = historyRefreshTick,
                     onDetailOpenChange = { isHistoryDetailOpen = it },
+                    selectedDate = historyDate,
+                    onSelectedDateChange = { historyDate = it },
                     selectedPeriod = historyPeriod,
                     onSelectedPeriodChange = { historyPeriod = it },
                     bookmarkedOnly = historyBookmarkedOnly,
@@ -292,67 +254,171 @@ internal fun CaregiverDashboardScreen(onClose: () -> Unit) {
             }
         }
     }
-}
 
-private fun pickDeadline(context: Context, onSelected: (NoteDeadline) -> Unit) {
-    val time = Calendar.getInstance(java.util.TimeZone.getTimeZone("Asia/Seoul"))
-    time.add(Calendar.HOUR_OF_DAY, 1)
-    DatePickerDialog(
-        context,
-        { _, year, month, day ->
-            TimePickerDialog(
-                context,
-                { _, hour, minute ->
-                    time.clear()
-                    time.set(year, month, day, hour, minute)
-                    if (time.timeInMillis <= System.currentTimeMillis()) {
-                        android.widget.Toast.makeText(
-                            context, "현재보다 늦은 시각을 선택해 주세요.", android.widget.Toast.LENGTH_SHORT,
-                        ).show()
-                    } else {
-                        onSelected(NoteDeadline(FamilyNoteExpiryOption.CUSTOM, time.timeInMillis))
-                    }
-                },
-                time.get(Calendar.HOUR_OF_DAY), time.get(Calendar.MINUTE), true,
-            ).apply { setTitle("전달 기한 (한국 시간)") }.show()
-        },
-        time.get(Calendar.YEAR), time.get(Calendar.MONTH), time.get(Calendar.DAY_OF_MONTH),
-    ).show()
+    if (showTutorial) {
+        CaregiverTutorialDialog(
+            initialPage = selectedTab.ordinal + 1,
+            onDismiss = { showTutorial = false },
+        )
+    }
 }
 
 @Composable
 private fun DeadlineSelector(selected: NoteDeadline?, onSelect: (NoteDeadline) -> Unit) {
     val context = LocalContext.current
-    Column {
+    var showCustomDialog by remember { mutableStateOf(false) }
+    var customDate by remember { mutableStateOf(LocalDate.now().plusDays(1)) }
+    var customHour by remember { mutableStateOf("18") }
+    var customMinute by remember { mutableStateOf("00") }
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             FamilyNoteExpiryOption.entries.forEach { option ->
                 val active = selected?.option == option
                 Surface(
-                    shape = RoundedCornerShape(50),
-                    color = if (active) SsudamColors.SageTint else Color.Transparent,
-                    border = BorderStroke(1.dp, if (active) SsudamColors.SagePrimary else SsudamColors.CardBorder),
-                    modifier = Modifier.clip(RoundedCornerShape(50)).clickable {
-                        if (option == FamilyNoteExpiryOption.CUSTOM) pickDeadline(context, onSelect)
-                        else onSelect(NoteDeadline(option))
-                    },
+                    shape = SsudamShapes.SecondaryButton,
+                    color = if (active) SsudamColors.SageTint else SsudamColors.CardSurface,
+                    border = if (active) BorderStroke(1.dp, SsudamColors.SagePrimary) else BorderStroke(1.dp, SsudamColors.SubtleDivider),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(SsudamShapes.SecondaryButton)
+                        .clickable {
+                            if (option == FamilyNoteExpiryOption.CUSTOM) {
+                                showCustomDialog = true
+                            } else {
+                                onSelect(NoteDeadline(option))
+                            }
+                        },
                 ) {
                     Text(
                         text = option.label,
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
                         fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                         color = if (active) SsudamColors.SagePrimary else SsudamColors.TextSecondary,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
                     )
                 }
             }
         }
         if (selected?.option == FamilyNoteExpiryOption.CUSTOM) {
             val label = selected.iso()?.take(16)?.replace('T', ' ')
-            Text("한국 시간 ${label}까지", fontSize = 13.sp, color = SsudamColors.TextSecondary)
+            Text("전달 기한: 한국 시간 ${label}까지", fontSize = 12.sp, color = SsudamColors.TextSecondary)
         }
+    }
+
+    if (showCustomDialog) {
+        val hInt = customHour.toIntOrNull()
+        val mInt = customMinute.toIntOrNull()
+        val timeValid = hInt != null && hInt in 0..23 && mInt != null && mInt in 0..59
+        AlertDialog(
+            onDismissRequest = { showCustomDialog = false },
+            containerColor = SsudamColors.PaperBg,
+            titleContentColor = SsudamColors.TextPrimary,
+            textContentColor = SsudamColors.TextSecondary,
+            title = { Text("전달 기한 직접 선택", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Surface(
+                        shape = SsudamShapes.SecondaryButton,
+                        color = SsudamColors.CardSurface,
+                        border = BorderStroke(1.dp, SsudamColors.SubtleDivider),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(SsudamShapes.SecondaryButton)
+                            .clickable {
+                                DatePickerDialog(
+                                    context,
+                                    { _, y, m, d -> customDate = LocalDate.of(y, m + 1, d) },
+                                    customDate.year,
+                                    customDate.monthValue - 1,
+                                    customDate.dayOfMonth,
+                                ).show()
+                            },
+                    ) {
+                        Text(
+                            text = "날짜: $customDate",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = SsudamColors.TextPrimary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf("09" to "00", "12" to "00", "18" to "00", "21" to "00").forEach { (h, m) ->
+                            val active = customHour == h && customMinute == m
+                            SsudamFilterChip(
+                                label = "$h:$m",
+                                selected = active,
+                                accentStyle = SsudamTagStyle(SsudamColors.SageTint, SsudamColors.SagePrimary),
+                                onClick = {
+                                    customHour = h
+                                    customMinute = m
+                                },
+                            )
+                        }
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = customHour,
+                            onValueChange = { customHour = it.filter(Char::isDigit).take(2) },
+                            singleLine = true,
+                            modifier = Modifier.width(76.dp),
+                            label = { Text("시(0-23)", fontSize = 11.sp) },
+                            isError = !timeValid,
+                            shape = SsudamShapes.Input,
+                        )
+                        Text(":", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        OutlinedTextField(
+                            value = customMinute,
+                            onValueChange = { customMinute = it.filter(Char::isDigit).take(2) },
+                            singleLine = true,
+                            modifier = Modifier.width(76.dp),
+                            label = { Text("분(0-59)", fontSize = 11.sp) },
+                            isError = !timeValid,
+                            shape = SsudamShapes.Input,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = timeValid,
+                    onClick = {
+                        val cal = Calendar.getInstance(java.util.TimeZone.getTimeZone("Asia/Seoul"))
+                        cal.clear()
+                        cal.set(customDate.year, customDate.monthValue - 1, customDate.dayOfMonth, hInt ?: 0, mInt ?: 0)
+                        if (cal.timeInMillis <= System.currentTimeMillis()) {
+                            android.widget.Toast.makeText(
+                                context,
+                                "현재보다 늦은 시각을 선택해 주세요.",
+                                android.widget.Toast.LENGTH_SHORT,
+                            ).show()
+                        } else {
+                            onSelect(NoteDeadline(FamilyNoteExpiryOption.CUSTOM, cal.timeInMillis))
+                            showCustomDialog = false
+                        }
+                    },
+                ) {
+                    Text("확인", fontWeight = FontWeight.Bold, color = SsudamColors.SagePrimary)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCustomDialog = false }) {
+                    Text("취소", color = SsudamColors.TextSecondary)
+                }
+            },
+        )
     }
 }
 
@@ -440,13 +506,26 @@ private fun FamilyNotesTab(
         scope.launch {
             isLoading = true
             errorMessage = null
-            val page = queryFamilyNotes(status = "pending", limit = 100, offset = 0)
+            var page = queryFamilyNotes(status = "pending", limit = 100, offset = 0)
+            val firstVersion = page?.queueVersion
+            val items = page?.items.orEmpty().toMutableList()
+            while (page?.hasMore == true) {
+                val next = queryFamilyNotes(status = "pending", limit = 100, offset = items.size)
+                if (next == null || next.queueVersion != firstVersion ||
+                    next.items.isEmpty() || next.items.any { item -> items.any { it.noteId == item.noteId } }
+                ) {
+                    page = null
+                    break
+                }
+                items.addAll(next.items)
+                page = next
+            }
             if (page == null) {
                 errorMessage = "대기 메모를 불러오지 못했어요"
             } else {
-                reorderDraft = page.items
+                reorderDraft = items
                 reorderVersion = page.queueVersion
-                originalGreetingId = page.items.firstOrNull { it.deliverOnGreeting }?.noteId
+                originalGreetingId = items.firstOrNull { it.deliverOnGreeting }?.noteId
                 isReorderMode = true
             }
             isLoading = false
@@ -521,69 +600,57 @@ private fun FamilyNotesTab(
         loadNotes(append = false)
     }
 
+    var showDeliveryOptions by remember { mutableStateOf(false) }
+    var draggedNoteId by remember { mutableStateOf<String?>(null) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    val dragThresholdPx = with(LocalDensity.current) { 54.dp.toPx() }
+
     Column(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(20.dp),
-            color = SsudamColors.CardSurface,
-            border = BorderStroke(1.dp, Color(0xFFE6E2D8)),
+        SsudamSectionCard(
+            padding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val allAuthors = AUTHOR_PRESETS + customAuthors.filterNot { it in AUTHOR_PRESETS }
                     allAuthors.forEach { author ->
                         val active = author == selectedAuthor
                         val isCustom = author !in AUTHOR_PRESETS
-                        val chipBg by animateColorAsState(
-                            targetValue = if (active) SsudamColors.SagePrimary else SsudamColors.WallWarm,
-                            animationSpec = tween(160),
-                            label = "authorBg",
-                        )
-                        val chipText by animateColorAsState(
-                            targetValue = if (active) Color.White else SsudamColors.TextSecondary,
-                            animationSpec = tween(160),
-                            label = "authorText",
-                        )
+                        val authorStyle = authorTagStyle(author)
                         Surface(
-                            shape = RoundedCornerShape(50),
-                            color = chipBg,
+                            shape = SsudamShapes.Tag,
+                            color = if (active) authorStyle.containerColor else SsudamColors.WallWarm,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(50))
+                                .clip(SsudamShapes.Tag)
                                 .clickable { selectedAuthor = author },
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
                                     text = author,
-                                    fontSize = 13.sp,
+                                    fontSize = 12.5.sp,
                                     fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                    color = chipText,
+                                    color = if (active) authorStyle.contentColor else SsudamColors.TextSecondary,
                                 )
                                 if (active && isCustom) {
                                     Text(
                                         text = "×",
-                                        fontSize = 14.sp,
+                                        fontSize = 13.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = Color.White.copy(alpha = 0.85f),
+                                        color = authorStyle.contentColor,
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(50))
+                                            .clip(SsudamShapes.Circle)
                                             .clickable {
                                                 val updated = customAuthors.filterNot { it == author }
                                                 customAuthors = updated
@@ -597,30 +664,23 @@ private fun FamilyNotesTab(
                         }
                     }
                     Surface(
-                        shape = RoundedCornerShape(50),
+                        shape = SsudamShapes.Tag,
                         color = SsudamColors.SageTint,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(50))
+                            .clip(SsudamShapes.Tag)
                             .clickable {
                                 newAuthorInput = ""
                                 showAddAuthorDialog = true
                             },
                     ) {
                         Text(
-                            text = "+ 추가",
-                            fontSize = 13.sp,
+                            text = "+ 작성자",
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             color = SsudamColors.SagePrimary,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                         )
                     }
-                }
-                AnimatedVisibility(visible = customAuthors.isEmpty()) {
-                    Text(
-                        text = "'+ 추가'로 가족·담당자 이름을 등록해 둘 수 있어요",
-                        fontSize = 12.sp,
-                        color = SsudamColors.TextSecondary.copy(alpha = 0.78f),
-                    )
                 }
                 OutlinedTextField(
                     value = contentInput,
@@ -628,72 +688,113 @@ private fun FamilyNotesTab(
                     modifier = Modifier.fillMaxWidth(),
                     placeholder = {
                         Text(
-                            text = "예: 오늘 오후 3시에 전화드릴게요",
-                            fontSize = 15.sp,
-                            color = SsudamColors.TextSecondary.copy(alpha = 0.45f),
+                            text = "다음 대화에서 전해 드릴 소식을 적어 주세요",
+                            fontSize = 14.5.sp,
+                            color = SsudamColors.TextMuted,
                         )
                     },
                     maxLines = 3,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = SsudamShapes.Input,
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = SsudamColors.SagePrimary,
-                        unfocusedBorderColor = SsudamColors.CardBorder,
+                        unfocusedBorderColor = SsudamColors.SubtleDivider,
                         focusedTextColor = SsudamColors.TextPrimary,
                         unfocusedTextColor = SsudamColors.TextPrimary,
                     ),
                 )
-                DeadlineSelector(selectedExpiry) { selectedExpiry = it }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    val hasCustomOption = deliverOnGreeting || selectedExpiry.option != FamilyNoteExpiryOption.NONE
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .clip(SsudamShapes.SecondaryButton)
+                            .clickable { showDeliveryOptions = !showDeliveryOptions }
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = if (deliverOnGreeting) Color(0xFFFBECE8) else SsudamColors.WallWarm,
-                            border = BorderStroke(
-                                1.dp,
-                                if (deliverOnGreeting) SsudamColors.Terracotta.copy(alpha = 0.5f) else Color(0xFFE6E2D8),
-                            ),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .clickable { deliverOnGreeting = !deliverOnGreeting },
-                        ) {
-                            Text(
-                                text = if (deliverOnGreeting) "첫인사에 전하기" else "대화 중 자연스럽게",
-                                fontSize = 12.sp,
-                                fontWeight = if (deliverOnGreeting) FontWeight.Bold else FontWeight.Medium,
-                                color = if (deliverOnGreeting) SsudamColors.Terracotta else SsudamColors.TextSecondary,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        Text(
+                            text = "전달 설정",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (hasCustomOption) SsudamColors.SagePrimary else SsudamColors.TextSecondary,
+                        )
+                        if (deliverOnGreeting) {
+                            SsudamTag(
+                                label = "첫인사",
+                                style = SsudamTagStyle(SsudamColors.TagMedicationBg, SsudamColors.TagMedicationFg),
                             )
                         }
-                        Text(
-                            text = "ⓘ 전달 안내",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = SsudamColors.TextSecondary,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { showDeliveryHelpDialog = true }
-                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                        if (selectedExpiry.option != FamilyNoteExpiryOption.NONE) {
+                            SsudamTag(
+                                label = selectedExpiry.option.label,
+                                style = SsudamTagStyle(SsudamColors.SageTint, SsudamColors.SagePrimary),
+                            )
+                        }
+                        ChevronIcon(
+                            expanded = showDeliveryOptions,
+                            tint = SsudamColors.TextSecondary,
+                            size = 13.dp,
                         )
                     }
-                    HistoryPillButton(
-                        label = if (isSubmitting) "등록 중..." else "메모 남기기",
-                        containerColor = SsudamColors.SagePrimary,
-                        contentColor = Color.White,
+                    SsudamSmallActionButton(
+                        label = if (isSubmitting) "등록 중..." else "남기기",
+                        primary = true,
                         enabled = !isSubmitting && contentInput.isNotBlank(),
                         onClick = {
                             val trimmed = contentInput.trim()
-                            if (trimmed.isEmpty()) return@HistoryPillButton
-                            val expiresAtIso = selectedExpiry.iso()
-                            submitNote(selectedAuthor, trimmed, deliverOnGreeting, expiresAtIso)
+                            if (trimmed.isEmpty()) return@SsudamSmallActionButton
+                            submitNote(selectedAuthor, trimmed, deliverOnGreeting, selectedExpiry.iso())
                         },
                     )
+                }
+                AnimatedVisibility(visible = showDeliveryOptions) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(SsudamShapes.SecondaryButton)
+                            .background(SsudamColors.PaperBg)
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                SsudamFilterChip(
+                                    label = "대화 중 자연스럽게",
+                                    selected = !deliverOnGreeting,
+                                    accentStyle = SsudamTagStyle(SsudamColors.SageTint, SsudamColors.SagePrimary),
+                                    onClick = { deliverOnGreeting = false },
+                                )
+                                SsudamFilterChip(
+                                    label = "첫인사에 전하기",
+                                    selected = deliverOnGreeting,
+                                    accentStyle = SsudamTagStyle(SsudamColors.TagMedicationBg, SsudamColors.TagMedicationFg),
+                                    onClick = { deliverOnGreeting = true },
+                                )
+                            }
+                            Text(
+                                text = "ⓘ 안내",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = SsudamColors.TextSecondary,
+                                modifier = Modifier
+                                    .clip(SsudamShapes.Tag)
+                                    .clickable { showDeliveryHelpDialog = true }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                            )
+                        }
+                        DeadlineSelector(selectedExpiry) { selectedExpiry = it }
+                    }
                 }
             }
         }
@@ -701,20 +802,20 @@ private fun FamilyNotesTab(
         errorMessage?.let { message ->
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                color = Color(0xFFFBECE8),
+                shape = SsudamShapes.SecondaryButton,
+                color = SsudamColors.TagMedicationBg,
             ) {
                 Text(
                     text = message,
-                    fontSize = 15.sp,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
                     color = SsudamColors.Terracotta,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                 )
             }
         }
 
-    Row(
+        Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
@@ -723,78 +824,52 @@ private fun FamilyNotesTab(
                 modifier = Modifier
                     .weight(1f)
                     .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (isReorderMode) {
                     Text(
-                        text = "전달 순서 편집 중 (${reorderDraft.size}건)",
+                        text = "손잡이(≡)를 끌어 순서를 바꿔 주세요",
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         color = SsudamColors.SagePrimary,
                     )
                 } else {
                     FamilyNoteStatusFilter.entries.forEach { filter ->
-                        val active = filter == selectedStatus
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = if (active) SsudamColors.SagePrimary else SsudamColors.WallWarm,
-                            border = if (active) null else BorderStroke(1.dp, Color(0xFFE6E2D8)),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .clickable { onSelectedStatusChange(filter) },
-                        ) {
-                            Text(
-                                text = filter.label,
-                                fontSize = 13.sp,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                color = if (active) Color.White else SsudamColors.TextSecondary,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                            )
-                        }
+                        SsudamFilterChip(
+                            label = filter.label,
+                            selected = filter == selectedStatus,
+                            onClick = { onSelectedStatusChange(filter) },
+                        )
                     }
                 }
             }
             if (isReorderMode) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "취소",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = SsudamColors.TextSecondary,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable(enabled = !isSavingOrder) { isReorderMode = false }
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                    SsudamSmallActionButton(
+                        label = "취소",
+                        enabled = !isSavingOrder,
+                        onClick = { isReorderMode = false },
                     )
-                    Text(
-                        text = if (isSavingOrder) "저장 중..." else "저장",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = SsudamColors.SagePrimary,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable(enabled = !isSavingOrder && reorderDraft.isNotEmpty()) {
-                                val headId = reorderDraft.firstOrNull()?.noteId
-                                if (originalGreetingId != null && headId != originalGreetingId) {
-                                    confirmDemoteGreeting = true
-                                } else {
-                                    saveOrder(originalGreetingId)
-                                }
+                    SsudamSmallActionButton(
+                        label = if (isSavingOrder) "저장 중..." else "저장",
+                        primary = true,
+                        enabled = !isSavingOrder && reorderDraft.isNotEmpty(),
+                        onClick = {
+                            val headId = reorderDraft.firstOrNull()?.noteId
+                            if (originalGreetingId != null && headId != originalGreetingId) {
+                                confirmDemoteGreeting = true
+                            } else {
+                                saveOrder(originalGreetingId)
                             }
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        },
                     )
                 }
             } else if (selectedStatus == FamilyNoteStatusFilter.ALL || selectedStatus == FamilyNoteStatusFilter.PENDING) {
-                Text(
-                    text = "순서 변경",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = SsudamColors.SagePrimary,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(enabled = !isLoading) { enterReorderMode() }
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                SsudamSmallActionButton(
+                    label = "⇅ 순서 변경",
+                    enabled = !isLoading,
+                    onClick = { enterReorderMode() },
                 )
             }
         }
@@ -803,23 +878,74 @@ private fun FamilyNotesTab(
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(reorderDraft.size, key = { reorderDraft[it].noteId }) { idx ->
-                    val item = reorderDraft[idx]
+                items(reorderDraft, key = { it.noteId }) { item ->
+                    val idx = reorderDraft.indexOfFirst { it.noteId == item.noteId }
+                    val isDragging = draggedNoteId == item.noteId
                     Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(18.dp),
-                        color = SsudamColors.CardSurface,
-                        border = BorderStroke(1.dp, Color(0xFFE6E2D8)),
+                        modifier = Modifier
+                            .zIndex(if (isDragging) 4f else 0f)
+                            .graphicsLayer {
+                                translationY = if (isDragging) dragOffsetY else 0f
+                                shadowElevation = if (isDragging) 14f else 0f
+                            }
+                            .fillMaxWidth(),
+                        shape = SsudamShapes.ItemCard,
+                        color = if (isDragging) SsudamColors.SageTint else SsudamColors.CardSurface,
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .pointerInput(item.noteId) {
+                                        detectDragGestures(
+                                            onDragStart = {
+                                                if (!isSavingOrder) {
+                                                    draggedNoteId = item.noteId
+                                                    dragOffsetY = 0f
+                                                }
+                                            },
+                                            onDragEnd = {
+                                                draggedNoteId = null
+                                                dragOffsetY = 0f
+                                            },
+                                            onDragCancel = {
+                                                draggedNoteId = null
+                                                dragOffsetY = 0f
+                                            },
+                                            onDrag = { change, dragAmount ->
+                                                change.consume()
+                                                if (isSavingOrder) return@detectDragGestures
+                                                dragOffsetY += dragAmount.y
+                                                val currentIdx = reorderDraft.indexOfFirst { it.noteId == item.noteId }
+                                                if (currentIdx == -1) return@detectDragGestures
+                                                if (dragOffsetY > dragThresholdPx && currentIdx < reorderDraft.lastIndex) {
+                                                    val next = reorderDraft.toMutableList()
+                                                    val moved = next.removeAt(currentIdx)
+                                                    next.add(currentIdx + 1, moved)
+                                                    reorderDraft = next
+                                                    dragOffsetY -= dragThresholdPx
+                                                } else if (dragOffsetY < -dragThresholdPx && currentIdx > 0) {
+                                                    val next = reorderDraft.toMutableList()
+                                                    val moved = next.removeAt(currentIdx)
+                                                    next.add(currentIdx - 1, moved)
+                                                    reorderDraft = next
+                                                    dragOffsetY += dragThresholdPx
+                                                }
+                                            },
+                                        )
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                DragHandleIcon(tint = SsudamColors.TextSecondary)
+                            }
                             Column(
                                 modifier = Modifier.weight(1f),
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -829,35 +955,37 @@ private fun FamilyNotesTab(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
-                                        text = "${idx + 1}. ${item.author}",
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = SsudamColors.TextPrimary,
+                                        text = "${idx + 1}",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = SsudamColors.SagePrimary,
+                                    )
+                                    SsudamTag(
+                                        label = item.author,
+                                        style = authorTagStyle(item.author),
                                     )
                                     if (item.noteId == originalGreetingId) {
-                                        Text(
-                                            text = if (idx == 0) "첫인사 유지" else "해제 예정",
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = SsudamColors.Terracotta,
+                                        SsudamTag(
+                                            label = if (idx == 0) "첫인사 유지" else "해제 예정",
+                                            style = SsudamTagStyle(SsudamColors.TagMedicationBg, SsudamColors.TagMedicationFg),
                                         )
                                     }
                                 }
                                 Text(
                                     text = item.content,
-                                    fontSize = 15.sp,
+                                    fontSize = 14.5.sp,
                                     maxLines = 2,
                                     color = SsudamColors.TextPrimary,
                                 )
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
                                     text = "↑",
-                                    fontSize = 18.sp,
+                                    fontSize = 15.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (idx > 0) SsudamColors.SagePrimary else SsudamColors.TextSecondary.copy(alpha = 0.3f),
+                                    color = if (idx > 0) SsudamColors.TextSecondary else SsudamColors.TextMuted.copy(alpha = 0.35f),
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
+                                        .clip(SsudamShapes.Tag)
                                         .clickable(enabled = idx > 0 && !isSavingOrder) {
                                             val next = reorderDraft.toMutableList()
                                             val tmp = next[idx - 1]
@@ -865,15 +993,15 @@ private fun FamilyNotesTab(
                                             next[idx] = tmp
                                             reorderDraft = next
                                         }
-                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
                                 )
                                 Text(
                                     text = "↓",
-                                    fontSize = 18.sp,
+                                    fontSize = 15.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (idx < reorderDraft.lastIndex) SsudamColors.SagePrimary else SsudamColors.TextSecondary.copy(alpha = 0.3f),
+                                    color = if (idx < reorderDraft.lastIndex) SsudamColors.TextSecondary else SsudamColors.TextMuted.copy(alpha = 0.35f),
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
+                                        .clip(SsudamShapes.Tag)
                                         .clickable(enabled = idx < reorderDraft.lastIndex && !isSavingOrder) {
                                             val next = reorderDraft.toMutableList()
                                             val tmp = next[idx + 1]
@@ -881,7 +1009,7 @@ private fun FamilyNotesTab(
                                             next[idx] = tmp
                                             reorderDraft = next
                                         }
-                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
                                 )
                             }
                         }
@@ -890,81 +1018,35 @@ private fun FamilyNotesTab(
             }
         } else when {
             isLoading && notes == null -> {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    color = SsudamColors.CardSurface,
-                    border = BorderStroke(1.dp, Color(0xFFE6E2D8)),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 24.dp, vertical = 32.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        SsudamAvatarBadge(size = 48.dp)
-                        Text(
-                            text = "메모를 불러오고 있어요...",
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = SsudamColors.TextSecondary,
-                            textAlign = TextAlign.Center,
-                        )
-                    }
-                }
+                SsudamEmptyState(title = "소식을 불러오고 있어요...")
             }
             notes?.isEmpty() == true -> {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    color = SsudamColors.CardSurface,
-                    border = BorderStroke(1.dp, Color(0xFFE6E2D8)),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 24.dp, vertical = 32.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        SsudamAvatarBadge(size = 48.dp)
-                        Text(
-                            text = if (selectedStatus == FamilyNoteStatusFilter.ALL) {
-                                "아직 남긴 메모가 없어요\n다음 대화에서 전해 드릴 소식을 적어 주세요"
-                            } else {
-                                "선택한 상태의 메모가 없어요"
-                            },
-                            fontSize = 16.sp,
-                            lineHeight = 24.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = SsudamColors.TextSecondary,
-                            textAlign = TextAlign.Center,
-                        )
-                    }
-                }
+                SsudamEmptyState(
+                    title = if (selectedStatus == FamilyNoteStatusFilter.ALL) "아직 남긴 소식이 없어요" else "선택한 상태의 소식이 없어요",
+                    subtitle = if (selectedStatus == FamilyNoteStatusFilter.ALL) "다음 대화에서 전해 드릴 소식을 적어 주세요" else null,
+                )
             }
             else -> {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     items(notes.orEmpty(), key = { it.noteId }) { item ->
                         val pending = item.status == "pending"
+                        val isExpired = item.status == "expired"
                         Surface(
                             modifier = Modifier
                                 .animateItem()
                                 .fillMaxWidth(),
-                            shape = RoundedCornerShape(20.dp),
+                            shape = SsudamShapes.ItemCard,
                             color = SsudamColors.CardSurface,
-                            border = BorderStroke(1.dp, Color(0xFFE6E2D8)),
                         ) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 18.dp, vertical = 16.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -975,39 +1057,22 @@ private fun FamilyNotesTab(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Text(
-                                            text = item.author,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            color = SsudamColors.TextPrimary,
+                                        SsudamTag(
+                                            label = item.author,
+                                            style = authorTagStyle(item.author),
                                         )
-                                        Text(
-                                            text = "·",
-                                            fontSize = 13.sp,
-                                            color = Color(0xFFB8B3A8),
-                                        )
+                                        if (item.deliverOnGreeting && pending) {
+                                            SsudamTag(
+                                                label = "첫인사",
+                                                style = SsudamTagStyle(SsudamColors.TagMedicationBg, SsudamColors.TagMedicationFg),
+                                            )
+                                        }
                                         Text(
                                             text = formatSessionTime(item.createdAt),
                                             fontSize = 12.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            color = SsudamColors.TextSecondary,
+                                            color = SsudamColors.TextMuted,
                                         )
-                                        if (item.deliverOnGreeting && item.status == "pending") {
-                                            Surface(
-                                                shape = RoundedCornerShape(50),
-                                                color = Color(0xFFFBECE8),
-                                            ) {
-                                                Text(
-                                                    text = "첫인사",
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = SsudamColors.Terracotta,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                                )
-                                            }
-                                        }
                                     }
-                                    val isExpired = item.status == "expired"
                                     Row(
                                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -1033,8 +1098,8 @@ private fun FamilyNotesTab(
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             color = when {
-                                                isExpired -> SsudamColors.TextSecondary
-                                                pending -> Color(0xFF9A6A10)
+                                                isExpired -> SsudamColors.TextMuted
+                                                pending -> SsudamColors.TagMealFg
                                                 else -> SsudamColors.SagePrimary
                                             },
                                         )
@@ -1042,41 +1107,36 @@ private fun FamilyNotesTab(
                                 }
                                 Text(
                                     text = item.content,
-                                    fontSize = 16.sp,
-                                    lineHeight = 24.sp,
+                                    fontSize = 15.5.sp,
+                                    lineHeight = 23.sp,
                                     color = SsudamColors.TextPrimary,
                                 )
-                                HorizontalDivider(thickness = 1.dp, color = Color(0xFFF1EEE6))
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     if (!pending) {
                                         Text(
                                             text = "다시 전달",
-                                            fontSize = 13.sp,
+                                            fontSize = 12.5.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = if (busyNoteId == null) SsudamColors.SagePrimary else SsudamColors.TextSecondary.copy(alpha = 0.5f),
+                                            color = if (busyNoteId == null) SsudamColors.SagePrimary else SsudamColors.TextMuted,
                                             modifier = Modifier
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .clickable(enabled = busyNoteId == null) {
-                                                    resendTarget = item
-                                                }
-                                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                                .clip(SsudamShapes.Tag)
+                                                .clickable(enabled = busyNoteId == null) { resendTarget = item }
+                                                .padding(horizontal = 8.dp, vertical = 4.dp),
                                         )
                                     }
                                     Text(
                                         text = "삭제",
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (busyNoteId == null) SsudamColors.TextSecondary else SsudamColors.TextSecondary.copy(alpha = 0.5f),
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = SsudamColors.TextMuted,
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .clickable(enabled = busyNoteId == null) {
-                                                confirmDeleteNote = item
-                                            }
-                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                            .clip(SsudamShapes.Tag)
+                                            .clickable(enabled = busyNoteId == null) { confirmDeleteNote = item }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp),
                                     )
                                 }
                             }
@@ -1090,11 +1150,8 @@ private fun FamilyNotesTab(
                                     .padding(top = 4.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                HistoryPillButton(
+                                SsudamSmallActionButton(
                                     label = if (isLoadingMore) "불러오는 중..." else "더 보기 (${notes.orEmpty().size}/$notesTotal)",
-                                    containerColor = SsudamColors.CardSurface,
-                                    contentColor = SsudamColors.SagePrimary,
-                                    elevated = true,
                                     enabled = !isLoadingMore,
                                     onClick = { loadNotes(append = true) },
                                 )
@@ -1115,7 +1172,7 @@ private fun FamilyNotesTab(
             title = { Text("첫인사 설정을 해제하고 순서를 바꿀까요?", fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    "첫인사 소식이 맨 아래로 내려가면 첫인사 지정이 해제되고, 새 맨 위 소식은 대화 중 자연스럽게 전해집니다.",
+                    "첫인사 소식이 맨 위에서 벗어나면 첫인사 지정이 해제되고, 새 맨 위 소식은 대화 중 자연스럽게 전해집니다.",
                     fontSize = 14.sp,
                     lineHeight = 20.sp,
                 )
@@ -1521,6 +1578,13 @@ private fun MemoryFactsTab(
     onSelectedCategoryChange: (String?) -> Unit,
     selectedPeriod: HistoryPeriodFilter,
     onSelectedPeriodChange: (HistoryPeriodFilter) -> Unit,
+    selectedDate: LocalDate?,
+    onSelectedDateChange: (LocalDate?) -> Unit,
+    onOpenHistory: (LocalDate) -> Unit,
+    calendarMonth: YearMonth,
+    onCalendarMonthChange: (YearMonth) -> Unit,
+    calendarExpanded: Boolean,
+    onCalendarExpandedChange: (Boolean) -> Unit,
     bookmarkedOnly: Boolean,
     onBookmarkedOnlyChange: (Boolean) -> Unit,
     searchInput: String,
@@ -1531,11 +1595,16 @@ private fun MemoryFactsTab(
     val scope = rememberCoroutineScope()
     var facts by remember { mutableStateOf<List<MemoryFactItem>?>(null) }
     var routines by remember { mutableStateOf<List<RoutineItem>?>(null) }
+    var dayRoutineLogs by remember { mutableStateOf<List<RoutineLogItem>>(emptyList()) }
+    var dayRoutineLogsDate by remember { mutableStateOf<LocalDate?>(null) }
+    var calendarSummaries by remember { mutableStateOf<Map<String, CalendarDaySummary>>(emptyMap()) }
     var factsTotal by remember { mutableStateOf(0) }
     var factsHasMore by remember { mutableStateOf(false) }
     var isLoadingMore by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
+    var showSearchBar by remember { mutableStateOf(false) }
     var loadSeq by remember { mutableIntStateOf(0) }
+    var calendarSeq by remember { mutableIntStateOf(0) }
     var routinesErrorMessage by remember { mutableStateOf<String?>(null) }
     var busyFactId by remember { mutableStateOf<String?>(null) }
     var busyRoutineId by remember { mutableStateOf<String?>(null) }
@@ -1558,11 +1627,26 @@ private fun MemoryFactsTab(
     var routineEnabledInput by remember { mutableStateOf(true) }
     var confirmDeleteRoutine by remember { mutableStateOf<RoutineItem?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    val monthFormatter = remember { DateTimeFormatter.ofPattern("yyyy-MM") }
+    val selectedDateFormatter = remember { DateTimeFormatter.ofPattern("M월 d일 (E)", Locale.KOREAN) }
+
+    fun refreshCalendarMonth() {
+        val seq = ++calendarSeq
+        val targetMonth = calendarMonth.format(monthFormatter)
+        scope.launch {
+            val loaded = fetchCalendarMonthSummary(targetMonth)
+            if (seq != calendarSeq) return@launch
+            if (loaded != null) {
+                calendarSummaries = loaded.associateBy { it.date }
+            }
+        }
+    }
 
     fun loadFacts(append: Boolean = false) {
         val seq = ++loadSeq
         val requestCategory = selectedCategory
         val requestPeriod = selectedPeriod
+        val requestDate = selectedDate
         val requestBookmarkedOnly = bookmarkedOnly
         val requestQuery = appliedQuery
         val offset = if (append) facts.orEmpty().size else 0
@@ -1572,10 +1656,19 @@ private fun MemoryFactsTab(
             isLoading = true
             isLoadingMore = false
             routinesErrorMessage = null
+            if (requestDate != dayRoutineLogsDate) {
+                dayRoutineLogs = emptyList()
+                dayRoutineLogsDate = null
+            }
         }
         errorMessage = null
         scope.launch {
-            val (dateFrom, dateTo) = resolvePeriodDateRange(requestPeriod)
+            val (dateFrom, dateTo) = if (requestDate != null) {
+                val iso = requestDate.toString()
+                iso to iso
+            } else {
+                resolvePeriodDateRange(requestPeriod)
+            }
             val loadedFacts = queryMemoryFacts(
                 category = requestCategory,
                 limit = 20,
@@ -1586,6 +1679,9 @@ private fun MemoryFactsTab(
                 bookmarkedOnly = requestBookmarkedOnly,
             )
             val loadedRoutines = if (append) null else fetchRoutines()
+            val loadedDayDetail = if (!append && requestDate != null) {
+                fetchCalendarDayDetail(requestDate.toString())
+            } else null
             if (seq != loadSeq) return@launch
             if (loadedFacts == null) {
                 errorMessage = "안부·일정 기록을 불러오지 못했어요"
@@ -1604,13 +1700,20 @@ private fun MemoryFactsTab(
                 } else {
                     routines = loadedRoutines
                 }
+                dayRoutineLogs = loadedDayDetail?.routineLogs.orEmpty()
+                dayRoutineLogsDate = if (loadedDayDetail != null) requestDate else null
+                refreshCalendarMonth()
             }
             isLoading = false
             isLoadingMore = false
         }
     }
 
-    LaunchedEffect(refreshTick, selectedCategory, selectedPeriod, bookmarkedOnly, appliedQuery) {
+    LaunchedEffect(calendarMonth) {
+        refreshCalendarMonth()
+    }
+
+    LaunchedEffect(refreshTick, selectedCategory, selectedPeriod, selectedDate, bookmarkedOnly, appliedQuery) {
         loadFacts(append = false)
     }
 
@@ -1618,25 +1721,20 @@ private fun MemoryFactsTab(
     val routineList = routines.orEmpty()
     val todayRoutines = routineList.filter { it.enabled && isRoutineScheduledToday(it.weekdays) }
     val todayDoneCount = todayRoutines.count { it.completedToday }
+    var showAllRoutines by remember { mutableStateOf(false) }
+    var periodMenuOpen by remember { mutableStateOf(false) }
+    val displayedRoutines = if (showAllRoutines) routineList else todayRoutines.take(3)
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 16.dp),
+        contentPadding = PaddingValues(bottom = 18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item(key = "routines_section") {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp),
-                color = SsudamColors.CardSurface,
-                border = BorderStroke(1.dp, Color(0xFFE6E2D8)),
+            SsudamSectionCard(
+                padding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1647,31 +1745,25 @@ private fun MemoryFactsTab(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "챙김 루틴",
-                                fontSize = 17.sp,
+                                text = if (showAllRoutines) "전체 루틴 관리" else "오늘 챙김 루틴",
+                                fontSize = 16.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = SsudamColors.TextPrimary,
                             )
                             if (todayRoutines.isNotEmpty()) {
-                                Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = SsudamColors.SageTint,
-                                ) {
-                                    Text(
-                                        text = "오늘 $todayDoneCount/${todayRoutines.size}",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = SsudamColors.SagePrimary,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                    )
-                                }
+                                SsudamTag(
+                                    label = "$todayDoneCount/${todayRoutines.size} 완료",
+                                    style = SsudamTagStyle(SsudamColors.SageTint, SsudamColors.SagePrimary),
+                                )
                             }
                         }
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = SsudamColors.SageTint,
+                        Text(
+                            text = "+ 루틴",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = SsudamColors.SagePrimary,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(50))
+                                .clip(SsudamShapes.SecondaryButton)
                                 .clickable {
                                     editingRoutine = null
                                     routineTitleInput = ""
@@ -1679,16 +1771,9 @@ private fun MemoryFactsTab(
                                     routineWeekdaysInput = setOf(0, 1, 2, 3, 4, 5, 6)
                                     routineEnabledInput = true
                                     showRoutineDialog = true
-                                },
-                        ) {
-                            Text(
-                                text = "+ 추가",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = SsudamColors.SagePrimary,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            )
-                        }
+                                }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
                     }
 
                     routinesErrorMessage?.let { message ->
@@ -1702,14 +1787,21 @@ private fun MemoryFactsTab(
 
                     if (routineList.isEmpty()) {
                         Text(
-                            text = "아침 약이나 요일별 일과를 등록하면 말벗이 대화할 때 챙겨 드려요",
-                            fontSize = 14.sp,
-                            lineHeight = 20.sp,
-                            color = SsudamColors.TextSecondary,
+                            text = "아침 약이나 요일별 일과를 등록하면 대화할 때 챙겨 드려요",
+                            fontSize = 13.5.sp,
+                            lineHeight = 19.sp,
+                            color = SsudamColors.TextMuted,
                         )
                     } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            routineList.forEach { routine ->
+                        Column {
+                            displayedRoutines.forEachIndexed { idx, routine ->
+                                if (idx > 0) {
+                                    HorizontalDivider(
+                                        thickness = 1.dp,
+                                        color = SsudamColors.SubtleDivider,
+                                        modifier = Modifier.padding(start = 36.dp),
+                                    )
+                                }
                                 val scheduledToday = isRoutineScheduledToday(routine.weekdays)
                                 val metaText = buildList {
                                     add(formatRoutineWeekdays(routine.weekdays))
@@ -1723,15 +1815,13 @@ private fun MemoryFactsTab(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(SsudamColors.WallWarm.copy(alpha = 0.65f))
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        .padding(vertical = 9.dp),
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     RoutineCheckCircle(
                                         checked = routine.completedToday,
-                                        enabled = busyRoutineId == null,
+                                        enabled = busyRoutineId == null && routine.enabled && scheduledToday,
                                         onClick = {
                                             scope.launch {
                                                 busyRoutineId = routine.routineId
@@ -1752,7 +1842,7 @@ private fun MemoryFactsTab(
                                     Column(
                                         modifier = Modifier
                                             .weight(1f)
-                                            .clip(RoundedCornerShape(8.dp))
+                                            .clip(SsudamShapes.Tag)
                                             .clickable(enabled = busyRoutineId == null) {
                                                 editingRoutine = routine
                                                 routineTitleInput = routine.title
@@ -1769,7 +1859,7 @@ private fun MemoryFactsTab(
                                             fontWeight = FontWeight.SemiBold,
                                             textDecoration = if (routine.completedToday) TextDecoration.LineThrough else TextDecoration.None,
                                             color = if (!routine.enabled || routine.completedToday) {
-                                                SsudamColors.TextSecondary
+                                                SsudamColors.TextMuted
                                             } else {
                                                 SsudamColors.TextPrimary
                                             },
@@ -1777,22 +1867,230 @@ private fun MemoryFactsTab(
                                         Text(
                                             text = metaText,
                                             fontSize = 12.sp,
-                                            color = if (routine.completedToday) SsudamColors.SagePrimary else SsudamColors.TextSecondary,
+                                            color = if (routine.completedToday) SsudamColors.SagePrimary else SsudamColors.TextMuted,
                                         )
                                     }
                                     Text(
                                         text = "삭제",
                                         fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (busyRoutineId == null) SsudamColors.TextSecondary else SsudamColors.TextSecondary.copy(alpha = 0.5f),
+                                        fontWeight = FontWeight.Medium,
+                                        color = SsudamColors.TextMuted,
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
+                                            .clip(SsudamShapes.Tag)
                                             .clickable(enabled = busyRoutineId == null) {
                                                 confirmDeleteRoutine = routine
                                             }
-                                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                                            .padding(horizontal = 6.dp, vertical = 4.dp),
                                     )
                                 }
+                            }
+                        }
+                    }
+                    if (routineList.size > todayRoutines.size) {
+                        Text(
+                            text = if (showAllRoutines) "오늘 일과만 보기" else "전체 일과 ${routineList.size}개 보기 ›",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = SsudamColors.TextSecondary,
+                            modifier = Modifier
+                                .clip(SsudamShapes.Tag)
+                                .clickable { showAllRoutines = !showAllRoutines }
+                                .padding(vertical = 4.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        item(key = "facts_header") {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (selectedDate != null) {
+                                "${selectedDate.format(selectedDateFormatter)} 기록"
+                            } else {
+                                "일정·안부 기록"
+                            },
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = SsudamColors.TextPrimary,
+                            modifier = Modifier.padding(start = 2.dp),
+                        )
+                        if (selectedDate != null) {
+                            Text(
+                                text = "전체",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = SsudamColors.SagePrimary,
+                                modifier = Modifier
+                                    .clip(SsudamShapes.Capsule)
+                                    .background(SsudamColors.SageTint)
+                                    .clickable { onSelectedDateChange(null) }
+                                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SsudamIconButton(
+                            contentDescription = if (calendarExpanded) "달력 닫기" else "달력 열기",
+                            active = calendarExpanded,
+                            onClick = { onCalendarExpandedChange(!calendarExpanded) },
+                        ) {
+                            CalendarOutlineIcon(
+                                tint = if (calendarExpanded) {
+                                    SsudamColors.SagePrimary
+                                } else {
+                                    SsudamColors.TextSecondary
+                                },
+                            )
+                        }
+                        SsudamIconButton(
+                            contentDescription = "중요만 보기",
+                            active = bookmarkedOnly,
+                            onClick = { onBookmarkedOnlyChange(!bookmarkedOnly) },
+                        ) {
+                            StarIcon(
+                                filled = bookmarkedOnly,
+                                tint = if (bookmarkedOnly) SsudamColors.TagBookmarkFg else SsudamColors.TextSecondary,
+                            )
+                        }
+                        SsudamIconButton(
+                            contentDescription = "검색",
+                            active = showSearchBar || appliedQuery.isNotEmpty(),
+                            onClick = { showSearchBar = !showSearchBar },
+                        ) {
+                            SearchIcon(
+                                tint = if (showSearchBar || appliedQuery.isNotEmpty()) {
+                                    SsudamColors.SagePrimary
+                                } else {
+                                    SsudamColors.TextSecondary
+                                },
+                            )
+                        }
+                        SsudamSmallActionButton(
+                            label = "+ 일정",
+                            enabled = busyFactId == null,
+                            onClick = {
+                                editingFact = null
+                                editCategory = "schedule"
+                                editContent = ""
+                                editStatus = "예정"
+                                editDateStr = (selectedDate ?: if (calendarMonth == YearMonth.now()) LocalDate.now() else calendarMonth.atDay(1)).toString()
+                                editTimeTbd = true
+                                editHourInput = "10"
+                                editMinuteInput = "00"
+                                editPlace = ""
+                                showFactDialog = true
+                            },
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FACT_FILTER_OPTIONS.forEach { (categoryKey, label) ->
+                        SsudamFilterChip(
+                            label = label,
+                            selected = categoryKey == selectedCategory,
+                            accentStyle = categoryKey?.let { categoryTagStyle(it) },
+                            onClick = { onSelectedCategoryChange(categoryKey) },
+                        )
+                    }
+                    if (selectedDate != null || selectedPeriod != HistoryPeriodFilter.ALL || bookmarkedOnly || appliedQuery.isNotEmpty() || selectedCategory != null) {
+                        Text(
+                            text = "초기화",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = SsudamColors.TextMuted,
+                            modifier = Modifier
+                                .clip(SsudamShapes.Tag)
+                                .clickable {
+                                    onSelectedDateChange(null)
+                                    onSelectedPeriodChange(HistoryPeriodFilter.ALL)
+                                    onBookmarkedOnlyChange(false)
+                                    onSelectedCategoryChange(null)
+                                    onSearchInputChange("")
+                                    onAppliedQueryChange("")
+                                }
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+                AnimatedVisibility(visible = calendarExpanded) {
+                    InlineCaregiverCalendarCard(
+                        currentMonth = calendarMonth,
+                        selectedDate = selectedDate,
+                        daySummaries = calendarSummaries,
+                        expanded = true,
+                        onMonthChange = onCalendarMonthChange,
+                        onSelectDate = onSelectedDateChange,
+                        onToggleExpanded = { onCalendarExpandedChange(false) },
+                        mode = CalendarDisplayMode.FACTS,
+                    )
+                }
+                AnimatedVisibility(visible = showSearchBar || appliedQuery.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedTextField(
+                                value = searchInput,
+                                onValueChange = { onSearchInputChange(it.replace("\n", "")) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f),
+                                placeholder = {
+                                    Text(
+                                        text = "내용·장소 검색",
+                                        fontSize = 14.sp,
+                                        color = SsudamColors.TextMuted,
+                                    )
+                                },
+                                shape = SsudamShapes.Input,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = SsudamColors.SagePrimary,
+                                    unfocusedBorderColor = SsudamColors.SubtleDivider,
+                                    focusedContainerColor = SsudamColors.CardSurface,
+                                    unfocusedContainerColor = SsudamColors.CardSurface,
+                                    focusedTextColor = SsudamColors.TextPrimary,
+                                    unfocusedTextColor = SsudamColors.TextPrimary,
+                                ),
+                            )
+                            SsudamSmallActionButton(
+                                label = "검색",
+                                primary = true,
+                                onClick = { onAppliedQueryChange(searchInput.trim()) },
+                            )
+                            if (appliedQuery.isNotEmpty() || searchInput.isNotEmpty()) {
+                                Text(
+                                    text = "초기화",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = SsudamColors.TextSecondary,
+                                    modifier = Modifier
+                                        .clip(SsudamShapes.Tag)
+                                        .clickable {
+                                            onSearchInputChange("")
+                                            onAppliedQueryChange("")
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                                )
                             }
                         }
                     }
@@ -1800,178 +2098,41 @@ private fun MemoryFactsTab(
             }
         }
 
-        item(key = "facts_header") {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+        if (selectedDate != null && selectedDate != LocalDate.now() && dayRoutineLogsDate == selectedDate && dayRoutineLogs.isNotEmpty()) {
+            item(key = "selected_day_routine_logs") {
+                SsudamSectionCard(
+                    padding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
                 ) {
-                    Text(
-                        text = "안부·일정 기록",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = SsudamColors.TextSecondary,
-                        modifier = Modifier.padding(start = 4.dp),
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = SsudamColors.SageTint,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .clickable(enabled = busyFactId == null) {
-                                editingFact = null
-                                editCategory = "schedule"
-                                editContent = ""
-                                editStatus = "예정"
-                                editDateStr = LocalDate.now().toString()
-                                editTimeTbd = true
-                                editHourInput = "10"
-                                editMinuteInput = "00"
-                                editPlace = ""
-                                showFactDialog = true
-                            },
-                    ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = "+ 일정 추가",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = SsudamColors.SagePrimary,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            text = "${selectedDate.format(selectedDateFormatter)} 완료한 루틴",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = SsudamColors.TextPrimary,
                         )
-                    }
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    FACT_FILTER_OPTIONS.forEach { (categoryKey, label) ->
-                        val active = categoryKey == selectedCategory
-                        val chipBg by animateColorAsState(
-                            targetValue = if (active) SsudamColors.SagePrimary else SsudamColors.WallWarm,
-                            animationSpec = tween(160),
-                            label = "factFilterBg",
-                        )
-                        val chipText by animateColorAsState(
-                            targetValue = if (active) Color.White else SsudamColors.TextSecondary,
-                            animationSpec = tween(160),
-                            label = "factFilterText",
-                        )
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = chipBg,
-                            border = if (active) null else BorderStroke(1.dp, Color(0xFFE6E2D8)),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .clickable { onSelectedCategoryChange(categoryKey) },
-                        ) {
-                            Text(
-                                text = label,
-                                fontSize = 13.sp,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                color = chipText,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                            )
+                        dayRoutineLogs.forEach { log ->
+                            val sourceLabel = when (log.source) {
+                                "voice" -> "대화 확인"
+                                "caregiver" -> "보호자 체크"
+                                else -> "기록"
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "✓ ${log.title}",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = SsudamColors.SagePrimary,
+                                )
+                                SsudamTag(
+                                    label = "${log.timeOfDay} · $sourceLabel",
+                                    style = SsudamTagStyle(SsudamColors.SageTint, SsudamColors.SagePrimary),
+                                )
+                            }
                         }
-                    }
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    HistoryPeriodFilter.entries.forEach { period ->
-                        val active = period == selectedPeriod
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = if (active) SsudamColors.SageTint else Color.Transparent,
-                            border = BorderStroke(
-                                1.dp,
-                                if (active) SsudamColors.SagePrimary else Color(0xFFE6E2D8),
-                            ),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .clickable { onSelectedPeriodChange(period) },
-                        ) {
-                            Text(
-                                text = period.label,
-                                fontSize = 12.sp,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                color = if (active) SsudamColors.SagePrimary else SsudamColors.TextSecondary,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            )
-                        }
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = if (bookmarkedOnly) Color(0xFFFFF4DF) else Color.Transparent,
-                        border = BorderStroke(
-                            1.dp,
-                            if (bookmarkedOnly) Color(0xFFD69E2E) else Color(0xFFE6E2D8),
-                        ),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .clickable { onBookmarkedOnlyChange(!bookmarkedOnly) },
-                    ) {
-                        Text(
-                            text = if (bookmarkedOnly) "★ 중요만" else "☆ 중요",
-                            fontSize = 12.sp,
-                            fontWeight = if (bookmarkedOnly) FontWeight.Bold else FontWeight.Medium,
-                            color = if (bookmarkedOnly) Color(0xFF9A6A10) else SsudamColors.TextSecondary,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        )
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    OutlinedTextField(
-                        value = searchInput,
-                        onValueChange = { onSearchInputChange(it.replace("\n", "")) },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                        placeholder = {
-                            Text(
-                                text = "내용·장소 검색",
-                                fontSize = 14.sp,
-                                color = SsudamColors.TextSecondary.copy(alpha = 0.5f),
-                            )
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = SsudamColors.SagePrimary,
-                            unfocusedBorderColor = SsudamColors.CardBorder,
-                            focusedTextColor = SsudamColors.TextPrimary,
-                            unfocusedTextColor = SsudamColors.TextPrimary,
-                        ),
-                    )
-                    HistoryPillButton(
-                        label = "검색",
-                        containerColor = SsudamColors.SagePrimary,
-                        contentColor = Color.White,
-                        onClick = { onAppliedQueryChange(searchInput.trim()) },
-                    )
-                    if (appliedQuery.isNotEmpty() || searchInput.isNotEmpty()) {
-                        Text(
-                            text = "초기화",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = SsudamColors.TextSecondary,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable {
-                                    onSearchInputChange("")
-                                    onAppliedQueryChange("")
-                                }
-                                .padding(horizontal = 6.dp, vertical = 6.dp),
-                        )
                     }
                 }
             }
@@ -1981,15 +2142,15 @@ private fun MemoryFactsTab(
             item(key = "facts_error") {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(18.dp),
-                    color = Color(0xFFFBECE8),
+                    shape = SsudamShapes.SecondaryButton,
+                    color = SsudamColors.TagMedicationBg,
                 ) {
                     Text(
                         text = message,
-                        fontSize = 15.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
                         color = SsudamColors.Terracotta,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                     )
                 }
             }
@@ -1998,218 +2159,152 @@ private fun MemoryFactsTab(
         when {
             isLoading && facts == null -> {
                 item(key = "facts_loading") {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(20.dp),
-                        color = SsudamColors.CardSurface,
-                        border = BorderStroke(1.dp, Color(0xFFE6E2D8)),
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 24.dp, vertical = 32.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            SsudamAvatarBadge(size = 48.dp)
-                            Text(
-                                text = "안부·일정 기록을 불러오고 있어요...",
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = SsudamColors.TextSecondary,
-                                textAlign = TextAlign.Center,
-                            )
-                        }
-                    }
+                    SsudamEmptyState(title = "기록을 불러오고 있어요...")
                 }
             }
             filteredFacts.isEmpty() -> {
                 item(key = "facts_empty") {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(20.dp),
-                        color = SsudamColors.CardSurface,
-                        border = BorderStroke(1.dp, Color(0xFFE6E2D8)),
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 24.dp, vertical = 32.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            SsudamAvatarBadge(size = 48.dp)
-                                Text(
-                                    text = if (selectedCategory == null && selectedPeriod == HistoryPeriodFilter.ALL && !bookmarkedOnly && appliedQuery.isBlank()) {
-                                        "아직 정리된 안부·일정 기억이 없어요\n대화를 나누면 식사·복약·약속이 여기에 정리됩니다"
-                                    } else {
-                                        "선택한 조건에 해당하는 기록이 없어요"
-                                    },
-                                fontSize = 16.sp,
-                                lineHeight = 24.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = SsudamColors.TextSecondary,
-                                textAlign = TextAlign.Center,
-                            )
-                        }
-                    }
+                    val isUnfiltered = selectedCategory == null && selectedDate == null &&
+                        selectedPeriod == HistoryPeriodFilter.ALL && !bookmarkedOnly && appliedQuery.isBlank()
+                    SsudamEmptyState(
+                        title = if (isUnfiltered) "아직 정리된 일정·안부가 없어요" else "선택한 조건의 기록이 없어요",
+                        subtitle = if (isUnfiltered) "대화를 나누거나 '+ 일정 추가'로 직접 등록해 보세요" else null,
+                    )
                 }
             }
             else -> {
                 items(filteredFacts, key = { it.factId }) { item ->
-                        val statusDotColor = when (item.status) {
-                            "완료" -> SsudamColors.StatusConnected
-                            "예정" -> SsudamColors.StatusPending
-                            else -> SsudamColors.StatusDisconnected
-                        }
-                        val statusTextColor = when (item.status) {
-                            "완료" -> SsudamColors.SagePrimary
-                            "예정" -> Color(0xFF9A6A10)
-                            else -> SsudamColors.TextSecondary
-                        }
-                        Surface(
+                    val statusDotColor = when (item.status) {
+                        "완료" -> SsudamColors.StatusConnected
+                        "예정" -> SsudamColors.StatusPending
+                        else -> SsudamColors.StatusDisconnected
+                    }
+                    val statusTextColor = when (item.status) {
+                        "완료" -> SsudamColors.SagePrimary
+                        "예정" -> SsudamColors.TagMealFg
+                        else -> SsudamColors.TextMuted
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .animateItem()
+                            .fillMaxWidth(),
+                        shape = SsudamShapes.ItemCard,
+                        color = SsudamColors.CardSurface,
+                    ) {
+                        Column(
                             modifier = Modifier
-                                .animateItem()
-                                .fillMaxWidth(),
-                            shape = RoundedCornerShape(20.dp),
-                            color = SsudamColors.CardSurface,
-                            border = BorderStroke(1.dp, Color(0xFFE6E2D8)),
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 18.dp, vertical = 16.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            text = if (item.isBookmarked) "★" else "☆",
-                                            fontSize = 16.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (item.isBookmarked) Color(0xFFD69E2E) else SsudamColors.TextSecondary.copy(alpha = 0.55f),
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .clickable(enabled = busyFactId == null) {
-                                                    scope.launch {
-                                                        busyFactId = item.factId
-                                                        errorMessage = null
-                                                        val updated = setMemoryFactBookmarked(item.factId, !item.isBookmarked)
-                                                        if (updated == null) {
-                                                            errorMessage = "중요 표시를 바꾸지 못했어요"
-                                                        } else if (bookmarkedOnly && !updated.isBookmarked) {
-                                                            loadFacts(append = false)
-                                                        } else {
-                                                            facts = facts.orEmpty().map {
-                                                                if (it.factId == updated.factId) updated else it
-                                                            }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(SsudamShapes.Circle)
+                                            .clickable(enabled = busyFactId == null) {
+                                                scope.launch {
+                                                    busyFactId = item.factId
+                                                    errorMessage = null
+                                                    val updated = setMemoryFactBookmarked(item.factId, !item.isBookmarked)
+                                                    if (updated == null) {
+                                                        errorMessage = "중요 표시를 바꾸지 못했어요"
+                                                    } else if (bookmarkedOnly && !updated.isBookmarked) {
+                                                        loadFacts(append = false)
+                                                    } else {
+                                                        facts = facts.orEmpty().map {
+                                                            if (it.factId == updated.factId) updated else it
                                                         }
-                                                        busyFactId = null
+                                                        refreshCalendarMonth()
                                                     }
+                                                    busyFactId = null
                                                 }
-                                                .padding(horizontal = 4.dp, vertical = 2.dp),
-                                        )
-                                        Text(
-                                            text = factCategoryLabel(item.category),
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            color = SsudamColors.SagePrimary,
-                                        )
-                                        Text(
-                                            text = "·",
-                                            fontSize = 13.sp,
-                                            color = Color(0xFFB8B3A8),
-                                        )
-                                        Text(
-                                            text = formatSessionTime(item.updatedAt),
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            color = SsudamColors.TextSecondary,
-                                        )
-                                    }
-                                    val urgencyBadge = resolveEventUrgencyBadge(item.eventAt, item.status)
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        if (urgencyBadge != null) {
-                                            Surface(
-                                                shape = RoundedCornerShape(50),
-                                                color = urgencyBadge.containerColor,
-                                            ) {
-                                                Text(
-                                                    text = urgencyBadge.label,
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = urgencyBadge.textColor,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                                )
                                             }
-                                        }
-                                        Row(
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(6.dp)
-                                                    .clip(CircleShape)
-                                                    .background(statusDotColor),
-                                            )
-                                            Text(
-                                                text = item.status,
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = statusTextColor,
-                                            )
-                                        }
-                                    }
-                                }
-                                val metaParts = buildList {
-                                    item.eventAt?.takeIf { it.isNotBlank() }?.let { add(formatFactEventAt(it)) }
-                                    item.place?.takeIf { it.isNotBlank() }?.let { add(it) }
-                                }
-                                if (metaParts.isNotEmpty()) {
-                                    Surface(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = SsudamColors.WallWarm,
+                                            .padding(3.dp),
                                     ) {
-                                        Text(
-                                            text = metaParts.joinToString("  ·  "),
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = SsudamColors.TextPrimary,
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        StarIcon(
+                                            filled = item.isBookmarked,
+                                            tint = if (item.isBookmarked) SsudamColors.TagBookmarkFg else SsudamColors.TextMuted,
+                                            size = 17.dp,
+                                        )
+                                    }
+                                    SsudamTag(
+                                        label = factCategoryLabel(item.category),
+                                        style = categoryTagStyle(item.category),
+                                    )
+                                    val urgencyBadge = resolveEventUrgencyBadge(item.eventAt, item.status)
+                                    if (urgencyBadge != null) {
+                                        SsudamTag(
+                                            label = urgencyBadge.label,
+                                            style = SsudamTagStyle(urgencyBadge.containerColor, urgencyBadge.textColor),
                                         )
                                     }
                                 }
-                                Text(
-                                    text = item.content,
-                                    fontSize = 16.sp,
-                                    lineHeight = 24.sp,
-                                    color = SsudamColors.TextPrimary,
-                                )
-                                HorizontalDivider(thickness = 1.dp, color = Color(0xFFF1EEE6))
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(statusDotColor),
+                                    )
+                                    Text(
+                                        text = item.status,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = statusTextColor,
+                                    )
+                                }
+                            }
+                            Text(
+                                text = item.content,
+                                fontSize = 15.5.sp,
+                                lineHeight = 23.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = SsudamColors.TextPrimary,
+                            )
+                            val metaParts = buildList {
+                                item.eventAt?.takeIf { it.isNotBlank() }?.let { add(formatFactEventAt(it)) }
+                                item.place?.takeIf { it.isNotBlank() }?.let { add(it) }
+                            }
+                            if (metaParts.isNotEmpty()) {
+                                Text(
+                                    text = metaParts.joinToString(" · "),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = SsudamColors.SagePrimary,
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "기록 ${formatSessionTime(item.updatedAt)}",
+                                    fontSize = 11.5.sp,
+                                    color = SsudamColors.TextMuted,
+                                )
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
                                         text = "수정",
-                                        fontSize = 13.sp,
+                                        fontSize = 12.5.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = if (busyFactId == null) SsudamColors.SagePrimary else SsudamColors.TextSecondary.copy(alpha = 0.5f),
+                                        color = if (busyFactId == null) SsudamColors.SagePrimary else SsudamColors.TextMuted,
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(10.dp))
+                                            .clip(SsudamShapes.Tag)
                                             .clickable(enabled = busyFactId == null) {
                                                 editingFact = item
                                                 editCategory = item.category
@@ -2229,46 +2324,44 @@ private fun MemoryFactsTab(
                                                 editPlace = item.place.orEmpty()
                                                 showFactDialog = true
                                             }
-                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                            .padding(horizontal = 6.dp, vertical = 4.dp),
                                     )
                                     Text(
                                         text = "삭제",
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (busyFactId == null) SsudamColors.TextSecondary else SsudamColors.TextSecondary.copy(alpha = 0.5f),
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = SsudamColors.TextMuted,
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(10.dp))
+                                            .clip(SsudamShapes.Tag)
                                             .clickable(enabled = busyFactId == null) {
                                                 confirmDeleteFact = item
                                             }
-                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                            .padding(horizontal = 6.dp, vertical = 4.dp),
                                     )
                                 }
                             }
                         }
                     }
-                    if (factsHasMore) {
-                        item(key = "facts_load_more") {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 4.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                HistoryPillButton(
-                                    label = if (isLoadingMore) "불러오는 중..." else "더 보기 (${filteredFacts.size}/$factsTotal)",
-                                    containerColor = SsudamColors.CardSurface,
-                                    contentColor = SsudamColors.SagePrimary,
-                                    elevated = true,
-                                    enabled = !isLoadingMore,
-                                    onClick = { loadFacts(append = true) },
-                                )
-                            }
+                }
+                if (factsHasMore) {
+                    item(key = "facts_load_more") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            SsudamSmallActionButton(
+                                label = if (isLoadingMore) "불러오는 중..." else "더 보기 (${filteredFacts.size}/$factsTotal)",
+                                enabled = !isLoadingMore,
+                                onClick = { loadFacts(append = true) },
+                            )
                         }
                     }
                 }
             }
         }
+    }
 
     if (showFactDialog) {
         val targetEdit = editingFact
@@ -2873,7 +2966,7 @@ private fun MemoryFactsTab(
             },
             text = {
                 Text(
-                    text = "\"${targetDeleteRoutine.title}\" 루틴이 삭제됩니다.",
+                    text = "\"${targetDeleteRoutine.title}\" 루틴과 과거 완료 이력이 함께 삭제됩니다.",
                     fontSize = 15.sp,
                     lineHeight = 22.sp,
                 )
@@ -2915,5 +3008,369 @@ private fun MemoryFactsTab(
                 }
             },
         )
+    }
+}
+
+private data class TutorialSlide(
+    val sectionLabel: String,
+    val title: String,
+    val description: String,
+)
+
+private val CAREGIVER_TUTORIAL_SLIDES = listOf(
+    TutorialSlide(
+        sectionLabel = "메인 화면",
+        title = "안경으로 편하게 말해요",
+        description = "안경 옆을 두 번 톡톡 누르거나 화면의 말걸기 버튼으로 바로 대화를 시작해요.",
+    ),
+    TutorialSlide(
+        sectionLabel = "메모 탭",
+        title = "가족 메모를 대신 전해요",
+        description = "남겨 둔 메모는 다음 대화에서 쓰담이 자연스럽게 안내해요. 기한과 순서도 정할 수 있어요.",
+    ),
+    TutorialSlide(
+        sectionLabel = "안부·일정 탭",
+        title = "하루 일과와 일정을 챙겨요",
+        description = "매일 챙길 약과 루틴은 위에서 바로 체크하고, 달력을 열어 날짜별 일정을 확인해요.",
+    ),
+    TutorialSlide(
+        sectionLabel = "지난 이야기 탭",
+        title = "지난 이야기를 모아봐요",
+        description = "대화가 끝나면 한 줄 요약으로 정리돼요. 중요한 대화는 별표로 따로 모아볼 수 있어요.",
+    ),
+)
+
+@Composable
+private fun CaregiverTutorialDialog(
+    initialPage: Int = 0,
+    onDismiss: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val startPage = initialPage.coerceIn(0, CAREGIVER_TUTORIAL_SLIDES.lastIndex)
+    val pagerState = rememberPagerState(initialPage = startPage) { CAREGIVER_TUTORIAL_SLIDES.size }
+    val isLast = pagerState.currentPage == CAREGIVER_TUTORIAL_SLIDES.lastIndex
+    val currentSlide = CAREGIVER_TUTORIAL_SLIDES[pagerState.currentPage]
+
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp),
+            shape = RoundedCornerShape(28.dp),
+            color = SsudamColors.CardSurface,
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 22.dp, vertical = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = currentSlide.sectionLabel,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = SsudamColors.SagePrimary,
+                        )
+                        Text(
+                            text = "${pagerState.currentPage + 1}/${CAREGIVER_TUTORIAL_SLIDES.size}",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = SsudamColors.TextMuted,
+                        )
+                    }
+                    Text(
+                        text = "닫기",
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SsudamColors.TextSecondary,
+                        modifier = Modifier
+                            .clip(SsudamShapes.Tag)
+                            .clickable(onClick = onDismiss)
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                    )
+                }
+
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier.fillMaxWidth(),
+                    pageSpacing = 14.dp,
+                ) { page ->
+                    val slide = CAREGIVER_TUTORIAL_SLIDES[page]
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(152.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(SsudamColors.CaregiverBg)
+                                .padding(16.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            TutorialVisualPreview(page = page)
+                        }
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = slide.title,
+                                fontSize = 19.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = SsudamColors.TextPrimary,
+                                textAlign = TextAlign.Center,
+                            )
+                            Text(
+                                text = slide.description,
+                                fontSize = 14.sp,
+                                lineHeight = 21.sp,
+                                color = SsudamColors.TextSecondary,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        CAREGIVER_TUTORIAL_SLIDES.indices.forEach { idx ->
+                            val selected = idx == pagerState.currentPage
+                            Box(
+                                modifier = Modifier
+                                    .size(width = if (selected) 20.dp else 6.dp, height = 6.dp)
+                                    .clip(CircleShape)
+                                    .background(if (selected) SsudamColors.SagePrimary else SsudamColors.SubtleDivider),
+                            )
+                        }
+                    }
+                }
+
+                Surface(
+                    shape = SsudamShapes.PrimaryButton,
+                    color = SsudamColors.SagePrimary,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(SsudamShapes.PrimaryButton)
+                        .clickable {
+                            if (isLast) {
+                                onDismiss()
+                            } else {
+                                scope.launch {
+                                    pagerState.animateScrollToPage(pagerState.currentPage + 1)
+                                }
+                            }
+                        },
+                ) {
+                    Text(
+                        text = if (isLast) "시작하기" else "다음",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(vertical = 13.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TutorialVisualPreview(page: Int) {
+    when (page) {
+        0 -> {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                SsudamAvatarBadge(size = 54.dp)
+                Surface(
+                    shape = SsudamShapes.Capsule,
+                    color = SsudamColors.CardSurface,
+                ) {
+                    Text(
+                        text = "\"오늘 아침 약은 드셨어요?\"",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SsudamColors.TextPrimary,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    )
+                }
+            }
+        }
+        1 -> {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = SsudamShapes.ItemCard,
+                    color = SsudamColors.CardSurface,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                SsudamTag(
+                                    label = "딸",
+                                    style = SsudamTagStyle(SsudamColors.AuthorDaughterBg, SsudamColors.AuthorDaughterFg),
+                                )
+                                SsudamTag(
+                                    label = "오늘까지",
+                                    style = SsudamTagStyle(SsudamColors.SageTint, SsudamColors.SagePrimary),
+                                )
+                            }
+                            Text(
+                                text = "저녁에 7시쯤 들를게요",
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = SsudamColors.TextPrimary,
+                            )
+                        }
+                        DragHandleIcon(tint = SsudamColors.TextMuted, size = 16.dp)
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    SsudamTag(
+                        label = "다음 대화에서 자동 전달",
+                        style = SsudamTagStyle(SsudamColors.SageTint, SsudamColors.SagePrimary),
+                    )
+                }
+            }
+        }
+        2 -> {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = SsudamShapes.ItemCard,
+                    color = SsudamColors.CardSurface,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RoutineCheckCircle(checked = true, enabled = false, onClick = {})
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "아침 혈압약",
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = SsudamColors.TextMuted,
+                                textDecoration = TextDecoration.LineThrough,
+                            )
+                            Text(
+                                text = "매일 · 아침 · 오늘 완료",
+                                fontSize = 11.5.sp,
+                                color = SsudamColors.SagePrimary,
+                            )
+                        }
+                    }
+                }
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = SsudamShapes.ItemCard,
+                    color = SsudamColors.CardSurface,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            SsudamTag(
+                                label = "일정",
+                                style = categoryTagStyle("schedule"),
+                            )
+                            Text(
+                                text = "오전 10시 내과 진료",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = SsudamColors.TextPrimary,
+                            )
+                        }
+                        CalendarOutlineIcon(tint = SsudamColors.SagePrimary, size = 16.dp)
+                    }
+                }
+            }
+        }
+        else -> {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = SsudamShapes.ItemCard,
+                color = SsudamColors.CardSurface,
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            StarIcon(filled = true, tint = SsudamColors.TagBookmarkFg, size = 15.dp)
+                            Text(
+                                text = "14:07",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = SsudamColors.TextSecondary,
+                            )
+                        }
+                        Text(
+                            text = "대화 3번",
+                            fontSize = 11.5.sp,
+                            color = SsudamColors.TextMuted,
+                        )
+                    }
+                    Text(
+                        text = "점심으로 된장찌개를 드셨고, 내일 병원 일정도 잘 기억하고 계셨어요.",
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp,
+                        color = SsudamColors.TextPrimary,
+                    )
+                }
+            }
+        }
     }
 }
