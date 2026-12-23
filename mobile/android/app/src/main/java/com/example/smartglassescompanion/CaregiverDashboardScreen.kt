@@ -2509,7 +2509,7 @@ private fun MemoryFactsTab(
                         label = { Text("장소 (선택)", fontSize = 12.sp) },
                         placeholder = {
                             Text(
-                                text = "예: 한양병원, 주민센터",
+                                text = "예: 동네 내과, 주민센터",
                                 fontSize = 14.sp,
                                 color = SsudamColors.TextSecondary.copy(alpha = 0.45f),
                             )
