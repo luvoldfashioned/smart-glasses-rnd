@@ -3330,3 +3330,54 @@ def test_routine_logs_multi_day_history_and_toggle(tmp_path, monkeypatch):
     # 루틴 삭제 시 이력도 연쇄 삭제
     storage.delete_routine(rid, db_path=db)
     assert client.get("/v1/routine-logs").json()["total"] == 0
+
+
+def test_calendar_month_summary_and_day_detail_api(tmp_path, monkeypatch):
+    db = tmp_path / "test.db"
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(db))
+    client = TestClient(main.app)
+
+    s1 = storage.create_session(db_path=db)["session_id"]
+    storage.upsert_turn(s1, 1, "내일 내과 가야 해", "기억해 둘게요.", db_path=db)
+    storage.complete_session(
+        s1,
+        "내일 내과 진료 일정 이야기",
+        db_path=db,
+        facts=[
+            {
+                "category": "schedule",
+                "fact_key": "내과_진료",
+                "content": "오전 10시 내과 진료",
+                "status": "예정",
+                "event_at": "2026-12-24T10:00",
+                "place": "서울내과",
+            }
+        ],
+    )
+    facts = storage.list_memory_facts(db_path=db)
+    storage.update_memory_fact(facts[0]["fact_id"], is_bookmarked=True, db_path=db)
+    r = storage.create_routine("아침 약", "아침", [0, 1, 2, 3, 4, 5, 6], today_str="2026-12-24", db_path=db)
+    storage.update_routine(r["routine_id"], completed_today=True, today_str="2026-12-24", db_path=db)
+
+    bad_month = client.get("/v1/calendar?month=2026-13")
+    assert bad_month.status_code == 422
+    bad_day = client.get("/v1/calendar/day?date=2026-99-99")
+    assert bad_day.status_code == 422
+
+    month_resp = client.get("/v1/calendar?month=2026-12")
+    assert month_resp.status_code == 200
+    days = {d["date"]: d for d in month_resp.json()["days"]}
+    assert "2026-12-24" in days
+    d24 = days["2026-12-24"]
+    assert d24["fact_count"] == 1
+    assert d24["routine_count"] == 1
+    assert d24["has_bookmarked"] is True
+
+    day_resp = client.get("/v1/calendar/day?date=2026-12-24")
+    assert day_resp.status_code == 200
+    body = day_resp.json()
+    assert len(body["facts"]) == 1
+    assert body["facts"][0]["place"] == "서울내과"
+    assert len(body["routine_logs"]) == 1
+    assert body["routine_logs"][0]["title"] == "아침 약"
+    assert body["routine_logs"][0]["source"] == "caregiver"

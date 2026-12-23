@@ -102,6 +102,7 @@ internal fun CaregiverDashboardScreen(onClose: () -> Unit) {
     val pagerState = rememberPagerState(initialPage = 0) { CaregiverTab.entries.size }
     val selectedTab = CaregiverTab.entries[pagerState.currentPage]
     var isHistoryDetailOpen by remember { mutableStateOf(false) }
+    var isCalendarOpen by remember { mutableStateOf(false) }
     var notesRefreshTick by remember { mutableIntStateOf(0) }
     var factsRefreshTick by remember { mutableIntStateOf(0) }
     var historyRefreshTick by remember { mutableIntStateOf(0) }
@@ -115,6 +116,11 @@ internal fun CaregiverDashboardScreen(onClose: () -> Unit) {
     var historyBookmarkedOnly by remember { mutableStateOf(false) }
     var historySearchInput by remember { mutableStateOf("") }
     var historyAppliedQuery by remember { mutableStateOf("") }
+
+    if (isCalendarOpen) {
+        CaregiverCalendarScreen(onClose = { isCalendarOpen = false })
+        return
+    }
 
     BackHandler {
         onClose()
@@ -148,6 +154,12 @@ internal fun CaregiverDashboardScreen(onClose: () -> Unit) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                HistoryPillButton(
+                    label = "달력",
+                    containerColor = SsudamColors.SageTint,
+                    contentColor = SsudamColors.SagePrimary,
+                    onClick = { isCalendarOpen = true },
+                )
                 HistoryPillButton(
                     label = "새로고침",
                     containerColor = SsudamColors.CardSurface,
@@ -1397,7 +1409,7 @@ private fun saveCustomAuthors(prefs: SharedPreferences, authors: List<String>) {
     prefs.edit().putString(KEY_CUSTOM_AUTHORS, authors.joinToString("\n")).apply()
 }
 
-private fun factCategoryLabel(category: String): String = when (category) {
+internal fun factCategoryLabel(category: String): String = when (category) {
     "meal" -> "식사"
     "medication" -> "복약"
     "schedule" -> "일정"
@@ -1427,7 +1439,7 @@ private fun resolveEventUrgencyBadge(eventAt: String?, status: String): EventUrg
     }
 }
 
-private fun formatFactEventAt(eventAt: String): String {
+internal fun formatFactEventAt(eventAt: String): String {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
         val normalized = eventAt.trim().replace(" ", "T")
         val formatted = if (normalized.length > 10) {

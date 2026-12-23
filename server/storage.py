@@ -1694,6 +1694,122 @@ def mark_routines_completed(
     return marked
 
 
+_MONTH_RE = re.compile(r"\d{4}-(0[1-9]|1[0-2])")
+
+
+def normalize_iso_month(value: str | None) -> str:
+    cleaned = _normalize_optional_text(value)
+    if cleaned is None or not _MONTH_RE.fullmatch(cleaned):
+        raise ValueError("Month must be YYYY-MM.")
+    return cleaned
+
+
+def get_calendar_month_summary(
+    month: str,
+    db_path: Path | None = None,
+) -> dict:
+    init_db(db_path)
+    norm_month = normalize_iso_month(month)
+    year, month_num = (int(part) for part in norm_month.split("-"))
+    date_from = f"{norm_month}-01"
+    if month_num == 12:
+        next_first = date(year + 1, 1, 1)
+    else:
+        next_first = date(year, month_num + 1, 1)
+    date_to = (next_first - timedelta(days=1)).isoformat()
+
+    day_map: dict[str, dict] = {}
+
+    def _bucket(day_str: str) -> dict:
+        entry = day_map.get(day_str)
+        if entry is None:
+            entry = {
+                "date": day_str,
+                "session_count": 0,
+                "fact_count": 0,
+                "routine_count": 0,
+                "has_bookmarked": False,
+            }
+            day_map[day_str] = entry
+        return entry
+
+    with closing(_connect(db_path)) as conn:
+        session_rows = conn.execute(
+            "SELECT started_at, is_bookmarked FROM sessions"
+        ).fetchall()
+        for row in session_rows:
+            day_str = _utc_iso_to_kst_date(row["started_at"])
+            if day_str and date_from <= day_str <= date_to:
+                bucket = _bucket(day_str)
+                bucket["session_count"] += 1
+                if row["is_bookmarked"]:
+                    bucket["has_bookmarked"] = True
+
+        fact_rows = conn.execute(
+            "SELECT event_at, updated_at, is_bookmarked FROM memory_facts"
+        ).fetchall()
+        for row in fact_rows:
+            day_str = (
+                row["event_at"][:10]
+                if row["event_at"]
+                else _utc_iso_to_kst_date(row["updated_at"])
+            )
+            if day_str and date_from <= day_str <= date_to:
+                bucket = _bucket(day_str)
+                bucket["fact_count"] += 1
+                if row["is_bookmarked"]:
+                    bucket["has_bookmarked"] = True
+
+        routine_rows = conn.execute(
+            """
+            SELECT completed_date
+            FROM routine_logs
+            WHERE completed_date >= ? AND completed_date <= ?
+            """,
+            (date_from, date_to),
+        ).fetchall()
+        for row in routine_rows:
+            bucket = _bucket(row["completed_date"])
+            bucket["routine_count"] += 1
+
+    days = [day_map[k] for k in sorted(day_map.keys())]
+    return {"month": norm_month, "days": days}
+
+
+def get_calendar_day_detail(
+    target_date: str,
+    db_path: Path | None = None,
+) -> dict:
+    norm_date = normalize_iso_date(target_date)
+    if norm_date is None:
+        raise ValueError("Date must be YYYY-MM-DD.")
+    sessions, _ = query_sessions(
+        limit=100,
+        offset=0,
+        date_from=norm_date,
+        date_to=norm_date,
+        db_path=db_path,
+    )
+    facts, _ = query_memory_facts(
+        limit=100,
+        offset=0,
+        date_from=norm_date,
+        date_to=norm_date,
+        db_path=db_path,
+    )
+    routine_logs = list_routine_logs(
+        date_from=norm_date,
+        date_to=norm_date,
+        db_path=db_path,
+    )
+    return {
+        "date": norm_date,
+        "sessions": sessions,
+        "facts": facts,
+        "routine_logs": routine_logs,
+    }
+
+
 def list_routine_logs(
     date_from: str | None = None,
     date_to: str | None = None,
