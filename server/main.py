@@ -648,8 +648,28 @@ def create_family_note(request: FamilyNoteCreateRequest):
 
 
 @app.get("/v1/family-notes")
-def list_family_notes(include_delivered: bool = False):
-    return {"notes": storage.list_family_notes(include_delivered=include_delivered)}
+def list_family_notes(
+    include_delivered: bool = False,
+    status: str | None = None,
+    limit: int = 20,
+    offset: int = 0,
+):
+    if limit < 1 or limit > 100 or offset < 0:
+        raise HTTPException(status_code=422, detail="Invalid limit or offset.")
+    try:
+        items, total = storage.query_family_notes(
+            include_delivered=include_delivered,
+            status=status,
+            limit=limit,
+            offset=offset,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    return {
+        "notes": items,
+        "total": total,
+        "has_more": (offset + len(items)) < total,
+    }
 
 
 @app.delete("/v1/family-notes/{note_id}")

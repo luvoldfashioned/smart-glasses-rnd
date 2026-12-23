@@ -329,6 +329,10 @@ private fun FamilyNotesTab(refreshTick: Int) {
     var showAddAuthorDialog by remember { mutableStateOf(false) }
     var newAuthorInput by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf<List<FamilyNoteItem>?>(null) }
+    var selectedStatus by remember { mutableStateOf(FamilyNoteStatusFilter.ALL) }
+    var notesTotal by remember { mutableStateOf(0) }
+    var notesHasMore by remember { mutableStateOf(false) }
+    var isLoadingMore by remember { mutableStateOf(false) }
     var selectedAuthor by remember { mutableStateOf(AUTHOR_PRESETS.first()) }
     var contentInput by remember { mutableStateOf("") }
     var deliverOnGreeting by remember { mutableStateOf(false) }
@@ -342,17 +346,33 @@ private fun FamilyNotesTab(refreshTick: Int) {
     var confirmDeleteNote by remember { mutableStateOf<FamilyNoteItem?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    fun loadNotes() {
+    fun loadNotes(append: Boolean = false) {
         scope.launch {
-            isLoading = true
+            if (append) {
+                isLoadingMore = true
+            } else {
+                isLoading = true
+            }
             errorMessage = null
-            val loaded = fetchFamilyNotes(includeDelivered = true)
+            val offset = if (append) notes.orEmpty().size else 0
+            val loaded = queryFamilyNotes(
+                status = selectedStatus.queryValue,
+                limit = 20,
+                offset = offset,
+            )
             if (loaded == null) {
                 errorMessage = "메모를 불러오지 못했어요"
             } else {
-                notes = loaded
+                notes = if (append) {
+                    (notes.orEmpty() + loaded.items).distinctBy { it.noteId }
+                } else {
+                    loaded.items
+                }
+                notesTotal = loaded.total
+                notesHasMore = loaded.hasMore
             }
             isLoading = false
+            isLoadingMore = false
         }
     }
 
@@ -388,8 +408,8 @@ private fun FamilyNotesTab(refreshTick: Int) {
     }
 
 
-    LaunchedEffect(refreshTick) {
-        loadNotes()
+    LaunchedEffect(refreshTick, selectedStatus) {
+        loadNotes(append = false)
     }
 
     Column(
@@ -585,6 +605,34 @@ private fun FamilyNotesTab(refreshTick: Int) {
             }
         }
 
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FamilyNoteStatusFilter.entries.forEach { filter ->
+                val active = filter == selectedStatus
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = if (active) SsudamColors.SagePrimary else SsudamColors.WallWarm,
+                    border = if (active) null else BorderStroke(1.dp, Color(0xFFE6E2D8)),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .clickable { selectedStatus = filter },
+                ) {
+                    Text(
+                        text = filter.label,
+                        fontSize = 13.sp,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                        color = if (active) Color.White else SsudamColors.TextSecondary,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                    )
+                }
+            }
+        }
+
         when {
             isLoading && notes == null -> {
                 Surface(
@@ -627,7 +675,11 @@ private fun FamilyNotesTab(refreshTick: Int) {
                     ) {
                         SsudamAvatarBadge(size = 48.dp)
                         Text(
-                            text = "아직 남긴 메모가 없어요\n다음 대화에서 전해 드릴 소식을 적어 주세요",
+                            text = if (selectedStatus == FamilyNoteStatusFilter.ALL) {
+                                "아직 남긴 메모가 없어요\n다음 대화에서 전해 드릴 소식을 적어 주세요"
+                            } else {
+                                "선택한 상태의 메모가 없어요"
+                            },
                             fontSize = 16.sp,
                             lineHeight = 24.sp,
                             fontWeight = FontWeight.Medium,
@@ -772,6 +824,25 @@ private fun FamilyNotesTab(refreshTick: Int) {
                                             .padding(horizontal = 10.dp, vertical = 6.dp),
                                     )
                                 }
+                            }
+                        }
+                    }
+                    if (notesHasMore) {
+                        item(key = "notes_load_more") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                HistoryPillButton(
+                                    label = if (isLoadingMore) "불러오는 중..." else "더 보기 (${notes.orEmpty().size}/$notesTotal)",
+                                    containerColor = SsudamColors.CardSurface,
+                                    contentColor = SsudamColors.SagePrimary,
+                                    elevated = true,
+                                    enabled = !isLoadingMore,
+                                    onClick = { loadNotes(append = true) },
+                                )
                             }
                         }
                     }
