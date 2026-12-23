@@ -929,10 +929,10 @@ def test_list_memory_facts_priority_sort_and_coalesce_update(tmp_path, monkeypat
             {
                 "category": "schedule",
                 "fact_key": "가까운_일정",
-                "content": "내일 한양병원 방문",
+                "content": "내일 가병원 방문",
                 "status": "예정",
                 "event_at": "2026-12-17T10:00",
-                "place": "한양병원",
+                "place": "가병원",
             }
         ],
     )
@@ -949,14 +949,14 @@ def test_list_memory_facts_priority_sort_and_coalesce_update(tmp_path, monkeypat
             {
                 "category": "schedule",
                 "fact_key": "가까운_일정",
-                "content": "내일 한양병원 오전 11시 방문",
+                "content": "내일 가병원 오전 11시 방문",
                 "status": "예정",
                 "event_at": "2026-12-17T11:00",
                 "place": None,
             }
         ],
     )
-    assert updated[0]["place"] == "한양병원"
+    assert updated[0]["place"] == "가병원"
     assert updated[0]["event_at"] == "2026-12-17T11:00"
 
 
@@ -1013,7 +1013,7 @@ def test_list_memory_facts_puts_past_scheduled_behind_upcoming_without_auto_comp
             {
                 "category": "schedule",
                 "fact_key": "내일_병원",
-                "content": "내일 오전 10시 한양병원",
+                "content": "내일 오전 10시 가병원",
                 "status": "예정",
                 "event_at": "2026-12-18T10:00",
             },
@@ -1053,7 +1053,7 @@ def test_memory_fact_event_at_place_extraction_patch_and_live_token(tmp_path, mo
     session_id = client.post("/v1/sessions").json()["session_id"]
     client.put(
         f"/v1/sessions/{session_id}/turns/1",
-        json={"user_text": "내일 오후 3시에 한양병원 가야 해", "assistant_text": "네, 기억해 둘게요."},
+        json={"user_text": "내일 오후 3시에 가병원 가야 해", "assistant_text": "네, 기억해 둘게요."},
     )
     client.put(
         f"/v1/sessions/{session_id}/turns/2",
@@ -1061,10 +1061,10 @@ def test_memory_fact_event_at_place_extraction_patch_and_live_token(tmp_path, mo
     )
 
     fake_json = (
-        '{"summary":"내일 오후 3시 한양병원 방문 예정.",'
-        '"facts":[{"category":"schedule","fact_key":"한양병원_방문","content":"한양병원 방문",'
-        '"status":"예정","event_at":"2026-12-17T15:00","place":"한양병원",'
-        '"user_evidence":"내일 오후 3시에 한양병원 가야 해","evidence_turn":1,"evidence_kind":"statement"},'
+        '{"summary":"내일 오후 3시 가병원 방문 예정.",'
+        '"facts":[{"category":"schedule","fact_key":"가병원_방문","content":"가병원 방문",'
+        '"status":"예정","event_at":"2026-12-17T15:00","place":"가병원",'
+        '"user_evidence":"내일 오후 3시에 가병원 가야 해","evidence_turn":1,"evidence_kind":"statement"},'
         '{"category":"schedule","fact_key":"종이접기","content":"종이접기 모임",'
         '"status":"예정","user_evidence":"내일 종이접기 모임이 있으시군요."},'
         '{"category":"schedule","fact_key":"산책","content":"저녁 산책 예정","status":"예정"}]}'
@@ -1099,7 +1099,7 @@ def test_memory_fact_event_at_place_extraction_patch_and_live_token(tmp_path, mo
     assert len(client.get("/v1/memory-facts").json()["facts"]) == 1
     fact = completed["facts"][0]
     assert fact["event_at"] == "2026-12-17T15:00"
-    assert fact["place"] == "한양병원"
+    assert fact["place"] == "가병원"
     fact_id = fact["fact_id"]
 
     invalid = client.patch(f"/v1/memory-facts/{fact_id}", json={"event_at": "내일"})
@@ -1341,7 +1341,7 @@ def test_live_token_omits_completed_routines_and_completed_meal_medication_facts
         [
             {"category": "medication", "fact_key": "점심_약", "content": "오늘 점심 약을 챙겨 먹음", "status": "완료"},
             {"category": "preference", "fact_key": "선호_음식", "content": "김치전을 좋아하심", "status": "완료"},
-            {"category": "schedule", "fact_key": "한양병원_방문", "content": "내일 한양병원 방문", "status": "예정", "place": "한양병원"},
+            {"category": "schedule", "fact_key": "가병원_방문", "content": "내일 가병원 방문", "status": "예정", "place": "가병원"},
         ],
     )
     assert len(client.get("/v1/memory-facts").json()["facts"]) == 3
@@ -1372,7 +1372,7 @@ def test_live_token_omits_completed_routines_and_completed_meal_medication_facts
     assert "점심 약" not in instruction
     assert "[오늘 이미 완료한 루틴]" not in instruction
     assert "김치전을 좋아하심" in instruction
-    assert "내일 한양병원 방문" in instruction
+    assert "내일 가병원 방문" in instruction
 
 
 def test_weather_endpoint_returns_condition_and_is_day(monkeypatch):
@@ -3247,7 +3247,7 @@ def test_memory_fact_bookmark_toggle_filter_and_family_note_isolation(tmp_path, 
                 "content": "내일 오전 10시 내과 진료",
                 "status": "예정",
                 "event_at": "2026-12-24T10:00",
-                "place": "서울내과",
+                "place": "가내과",
             },
             {
                 "category": "meal",
@@ -3270,7 +3270,7 @@ def test_memory_fact_bookmark_toggle_filter_and_family_note_isolation(tmp_path, 
     body = patched.json()
     assert body["is_bookmarked"] is True
     assert body["content"] == "내일 오전 10시 내과 진료"
-    assert body["place"] == "서울내과"
+    assert body["place"] == "가내과"
     assert body["event_at"] == "2026-12-24T10:00"
 
     filtered = client.get("/v1/memory-facts?bookmarked_only=true&category=schedule&q=내과")
@@ -3350,7 +3350,7 @@ def test_calendar_month_summary_and_day_detail_api(tmp_path, monkeypatch):
                 "content": "오전 10시 내과 진료",
                 "status": "예정",
                 "event_at": "2026-12-24T10:00",
-                "place": "서울내과",
+                "place": "가내과",
             }
         ],
     )
@@ -3377,7 +3377,62 @@ def test_calendar_month_summary_and_day_detail_api(tmp_path, monkeypatch):
     assert day_resp.status_code == 200
     body = day_resp.json()
     assert len(body["facts"]) == 1
-    assert body["facts"][0]["place"] == "서울내과"
+    assert body["facts"][0]["place"] == "가내과"
     assert len(body["routine_logs"]) == 1
     assert body["routine_logs"][0]["title"] == "아침 약"
     assert body["routine_logs"][0]["source"] == "caregiver"
+
+
+def test_caregiver_manual_schedule_create_and_edit_time_tbd(tmp_path, monkeypatch):
+    db = tmp_path / "test.db"
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(db))
+    client = TestClient(main.app)
+
+    bad_empty = client.post("/v1/memory-facts", json={"content": "   "})
+    assert bad_empty.status_code == 422
+
+    bad_date = client.post(
+        "/v1/memory-facts",
+        json={"content": "치과 예약", "event_at": "2026-99-99"},
+    )
+    assert bad_date.status_code == 422
+
+    # 시간 미정(날짜만) 일정 직접 추가
+    created_tbd = client.post(
+        "/v1/memory-facts",
+        json={
+            "category": "schedule",
+            "content": "정형외과 물리치료",
+            "status": "예정",
+            "event_at": "2026-12-26",
+            "place": "나정형외과",
+            "is_bookmarked": True,
+        },
+    )
+    assert created_tbd.status_code == 201
+    tbd_item = created_tbd.json()
+    assert tbd_item["session_id"] is None
+    assert tbd_item["event_at"] == "2026-12-26"
+    assert tbd_item["place"] == "나정형외과"
+    assert tbd_item["is_bookmarked"] is True
+
+    # 캘린더 월간·일별 조회에 바로 반영되어야 함
+    cal = client.get("/v1/calendar/day?date=2026-12-26")
+    assert cal.status_code == 200
+    assert len(cal.json()["facts"]) == 1
+    assert cal.json()["facts"][0]["fact_id"] == tbd_item["fact_id"]
+
+    # 시간 확정으로 수정 -> 다시 시간 미정으로 수정
+    set_time = client.patch(
+        f"/v1/memory-facts/{tbd_item['fact_id']}",
+        json={"event_at": "2026-12-26T14:30"},
+    )
+    assert set_time.status_code == 200
+    assert set_time.json()["event_at"] == "2026-12-26T14:30"
+
+    back_tbd = client.patch(
+        f"/v1/memory-facts/{tbd_item['fact_id']}",
+        json={"event_at": "2026-12-26"},
+    )
+    assert back_tbd.status_code == 200
+    assert back_tbd.json()["event_at"] == "2026-12-26"

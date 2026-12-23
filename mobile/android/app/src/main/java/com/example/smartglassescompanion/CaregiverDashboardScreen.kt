@@ -1450,7 +1450,7 @@ internal fun formatFactEventAt(eventAt: String): String {
         } else {
             runCatching {
                 LocalDate.parse(normalized)
-                    .format(DateTimeFormatter.ofPattern("M월 d일 (E)", Locale.KOREAN))
+                    .format(DateTimeFormatter.ofPattern("M월 d일 (E)", Locale.KOREAN)) + " · 시간 미정"
             }.getOrNull()
         }
         if (formatted != null) return formatted
@@ -1539,10 +1539,15 @@ private fun MemoryFactsTab(
     var routinesErrorMessage by remember { mutableStateOf<String?>(null) }
     var busyFactId by remember { mutableStateOf<String?>(null) }
     var busyRoutineId by remember { mutableStateOf<String?>(null) }
+    var showFactDialog by remember { mutableStateOf(false) }
     var editingFact by remember { mutableStateOf<MemoryFactItem?>(null) }
+    var editCategory by remember { mutableStateOf("schedule") }
     var editContent by remember { mutableStateOf("") }
-    var editStatus by remember { mutableStateOf("미확인") }
-    var editEventAt by remember { mutableStateOf("") }
+    var editStatus by remember { mutableStateOf("예정") }
+    var editDateStr by remember { mutableStateOf("") }
+    var editTimeTbd by remember { mutableStateOf(true) }
+    var editHourInput by remember { mutableStateOf("10") }
+    var editMinuteInput by remember { mutableStateOf("00") }
     var editPlace by remember { mutableStateOf("") }
     var confirmDeleteFact by remember { mutableStateOf<MemoryFactItem?>(null) }
     var showRoutineDialog by remember { mutableStateOf(false) }
@@ -1797,13 +1802,45 @@ private fun MemoryFactsTab(
 
         item(key = "facts_header") {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "대화에서 기억한 안부·일정",
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = SsudamColors.TextSecondary,
-                    modifier = Modifier.padding(top = 4.dp, start = 4.dp),
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "안부·일정 기록",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SsudamColors.TextSecondary,
+                        modifier = Modifier.padding(start = 4.dp),
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = SsudamColors.SageTint,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable(enabled = busyFactId == null) {
+                                editingFact = null
+                                editCategory = "schedule"
+                                editContent = ""
+                                editStatus = "예정"
+                                editDateStr = LocalDate.now().toString()
+                                editTimeTbd = true
+                                editHourInput = "10"
+                                editMinuteInput = "00"
+                                editPlace = ""
+                                showFactDialog = true
+                            },
+                    ) {
+                        Text(
+                            text = "+ 일정 추가",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = SsudamColors.SagePrimary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2175,10 +2212,22 @@ private fun MemoryFactsTab(
                                             .clip(RoundedCornerShape(10.dp))
                                             .clickable(enabled = busyFactId == null) {
                                                 editingFact = item
+                                                editCategory = item.category
                                                 editContent = item.content
                                                 editStatus = item.status
-                                                editEventAt = item.eventAt.orEmpty().replace("T", " ")
+                                                val rawEvent = item.eventAt.orEmpty().trim().replace(" ", "T")
+                                                editDateStr = rawEvent.take(10)
+                                                if (rawEvent.length >= 16) {
+                                                    editTimeTbd = false
+                                                    editHourInput = rawEvent.substring(11, 13)
+                                                    editMinuteInput = rawEvent.substring(14, 16)
+                                                } else {
+                                                    editTimeTbd = true
+                                                    editHourInput = "10"
+                                                    editMinuteInput = "00"
+                                                }
                                                 editPlace = item.place.orEmpty()
+                                                showFactDialog = true
                                             }
                                             .padding(horizontal = 10.dp, vertical = 6.dp),
                                     )
@@ -2221,23 +2270,59 @@ private fun MemoryFactsTab(
             }
         }
 
-    val targetEdit = editingFact
-    if (targetEdit != null) {
-        val trimmedEventAt = editEventAt.trim()
-        val isEventAtValid = trimmedEventAt.isEmpty() || EVENT_AT_INPUT_REGEX.matches(trimmedEventAt)
+    if (showFactDialog) {
+        val targetEdit = editingFact
+        val context = LocalContext.current
+        val parsedHour = editHourInput.toIntOrNull()
+        val parsedMin = editMinuteInput.toIntOrNull()
+        val isTimeValid = editDateStr.isBlank() || editTimeTbd ||
+            (parsedHour != null && parsedHour in 0..23 && parsedMin != null && parsedMin in 0..59)
+        val composedEventAt = when {
+            editDateStr.isBlank() -> ""
+            editTimeTbd -> editDateStr
+            parsedHour != null && parsedMin != null ->
+                "${editDateStr}T${String.format(Locale.US, "%02d:%02d", parsedHour, parsedMin)}"
+            else -> ""
+        }
+        val isSubmittingFact = busyFactId != null
         AlertDialog(
-            onDismissRequest = { if (busyFactId == null) editingFact = null },
+            onDismissRequest = { if (!isSubmittingFact) { showFactDialog = false; editingFact = null } },
             containerColor = SsudamColors.PaperBg,
             titleContentColor = SsudamColors.TextPrimary,
             textContentColor = SsudamColors.TextSecondary,
             title = {
                 Text(
-                    text = "${factCategoryLabel(targetEdit.category)} 기록 수정",
+                    text = if (targetEdit == null) "일정·기록 직접 추가" else "${factCategoryLabel(targetEdit.category)} 기록 수정",
                     fontWeight = FontWeight.Bold,
                 )
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (targetEdit == null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            listOf("schedule" to "일정", "medication" to "복약", "meal" to "식사", "preference" to "선호").forEach { (key, label) ->
+                                val active = key == editCategory
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = if (active) SsudamColors.SagePrimary else SsudamColors.WallWarm,
+                                    modifier = Modifier.clip(RoundedCornerShape(50)).clickable(enabled = !isSubmittingFact) {
+                                        editCategory = key
+                                    },
+                                ) {
+                                    Text(
+                                        text = label,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (active) Color.White else SsudamColors.TextSecondary,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -2259,7 +2344,7 @@ private fun MemoryFactsTab(
                                 color = chipBg,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(50))
-                                    .clickable(enabled = busyFactId == null) { editStatus = option },
+                                    .clickable(enabled = !isSubmittingFact) { editStatus = option },
                             ) {
                                 Text(
                                     text = option,
@@ -2276,28 +2361,13 @@ private fun MemoryFactsTab(
                         onValueChange = { editContent = it },
                         modifier = Modifier.fillMaxWidth(),
                         maxLines = 3,
-                        shape = RoundedCornerShape(14.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = SsudamColors.SagePrimary,
-                            unfocusedBorderColor = SsudamColors.CardBorder,
-                            focusedTextColor = SsudamColors.TextPrimary,
-                            unfocusedTextColor = SsudamColors.TextPrimary,
-                        ),
-                    )
-                    OutlinedTextField(
-                        value = editEventAt,
-                        onValueChange = { editEventAt = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        label = { Text("일시 (선택)", fontSize = 12.sp) },
                         placeholder = {
                             Text(
-                                text = "예: 2026-12-17 15:00",
+                                text = "예: 정형외과 물리치료, 동창회 모임",
                                 fontSize = 14.sp,
                                 color = SsudamColors.TextSecondary.copy(alpha = 0.45f),
                             )
                         },
-                        isError = !isEventAtValid,
                         shape = RoundedCornerShape(14.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = SsudamColors.SagePrimary,
@@ -2306,12 +2376,130 @@ private fun MemoryFactsTab(
                             unfocusedTextColor = SsudamColors.TextPrimary,
                         ),
                     )
-                    if (!isEventAtValid) {
-                        Text(
-                            text = "YYYY-MM-DD 또는 YYYY-MM-DD HH:MM 형식으로 입력해 주세요",
-                            fontSize = 12.sp,
-                            color = SsudamColors.Terracotta,
-                        )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = SsudamColors.CardSurface,
+                            border = BorderStroke(1.dp, SsudamColors.CardBorder),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(enabled = !isSubmittingFact) {
+                                    val base = runCatching { LocalDate.parse(editDateStr) }.getOrElse { LocalDate.now() }
+                                    DatePickerDialog(
+                                        context,
+                                        { _, y, m, d ->
+                                            editDateStr = String.format(Locale.US, "%04d-%02d-%02d", y, m + 1, d)
+                                        },
+                                        base.year,
+                                        base.monthValue - 1,
+                                        base.dayOfMonth,
+                                    ).show()
+                                },
+                        ) {
+                            Text(
+                                text = if (editDateStr.isBlank()) "날짜 선택 (선택)" else "날짜: $editDateStr",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (editDateStr.isBlank()) SsudamColors.TextSecondary else SsudamColors.TextPrimary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            )
+                        }
+                        if (editDateStr.isNotBlank()) {
+                            Text(
+                                text = "지우기",
+                                fontSize = 12.sp,
+                                color = SsudamColors.TextSecondary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(enabled = !isSubmittingFact) {
+                                        editDateStr = ""
+                                        editTimeTbd = true
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                    if (editDateStr.isNotBlank()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = if (editTimeTbd) SsudamColors.SagePrimary else SsudamColors.WallWarm,
+                                modifier = Modifier.clip(RoundedCornerShape(50)).clickable(enabled = !isSubmittingFact) {
+                                    editTimeTbd = true
+                                },
+                            ) {
+                                Text(
+                                    text = "시간 미정",
+                                    fontSize = 12.sp,
+                                    fontWeight = if (editTimeTbd) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (editTimeTbd) Color.White else SsudamColors.TextSecondary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                )
+                            }
+                            listOf("09" to "00", "12" to "00", "15" to "00", "18" to "00").forEach { (h, m) ->
+                                val active = !editTimeTbd && editHourInput == h && editMinuteInput == m
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = if (active) SsudamColors.SageTint else Color.Transparent,
+                                    border = BorderStroke(1.dp, if (active) SsudamColors.SagePrimary else SsudamColors.CardBorder),
+                                    modifier = Modifier.clip(RoundedCornerShape(50)).clickable(enabled = !isSubmittingFact) {
+                                        editTimeTbd = false
+                                        editHourInput = h
+                                        editMinuteInput = m
+                                    },
+                                ) {
+                                    Text(
+                                        text = "$h:$m",
+                                        fontSize = 12.sp,
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (active) SsudamColors.SagePrimary else SsudamColors.TextSecondary,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                    )
+                                }
+                            }
+                        }
+                        if (!editTimeTbd) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                OutlinedTextField(
+                                    value = editHourInput,
+                                    onValueChange = { editHourInput = it.filter(Char::isDigit).take(2) },
+                                    singleLine = true,
+                                    modifier = Modifier.width(72.dp),
+                                    label = { Text("시(0-23)", fontSize = 11.sp) },
+                                    isError = !isTimeValid,
+                                    shape = RoundedCornerShape(12.dp),
+                                )
+                                Text(":", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                OutlinedTextField(
+                                    value = editMinuteInput,
+                                    onValueChange = { editMinuteInput = it.filter(Char::isDigit).take(2) },
+                                    singleLine = true,
+                                    modifier = Modifier.width(72.dp),
+                                    label = { Text("분(0-59)", fontSize = 11.sp) },
+                                    isError = !isTimeValid,
+                                    shape = RoundedCornerShape(12.dp),
+                                )
+                            }
+                        }
+                        if (!isTimeValid) {
+                            Text(
+                                text = "시는 0~23, 분은 0~59 사이로 입력해 주세요",
+                                fontSize = 12.sp,
+                                color = SsudamColors.Terracotta,
+                            )
+                        }
                     }
                     OutlinedTextField(
                         value = editPlace,
@@ -2321,7 +2509,7 @@ private fun MemoryFactsTab(
                         label = { Text("장소 (선택)", fontSize = 12.sp) },
                         placeholder = {
                             Text(
-                                text = "예: 한양병원, 주민센터",
+                                text = "예: 동네 내과, 주민센터",
                                 fontSize = 14.sp,
                                 color = SsudamColors.TextSecondary.copy(alpha = 0.45f),
                             )
@@ -2338,23 +2526,34 @@ private fun MemoryFactsTab(
             },
             confirmButton = {
                 TextButton(
-                    enabled = busyFactId == null && editContent.trim().isNotEmpty() && isEventAtValid,
+                    enabled = !isSubmittingFact && editContent.trim().isNotEmpty() && isTimeValid,
                     onClick = {
                         val trimmed = editContent.trim()
-                        if (trimmed.isEmpty() || !isEventAtValid) return@TextButton
+                        if (trimmed.isEmpty() || !isTimeValid) return@TextButton
                         scope.launch {
-                            busyFactId = targetEdit.factId
+                            busyFactId = targetEdit?.factId ?: "__creating__"
                             errorMessage = null
-                            val updated = updateMemoryFact(
-                                factId = targetEdit.factId,
-                                content = trimmed,
-                                status = editStatus,
-                                eventAt = trimmedEventAt,
-                                place = editPlace.trim(),
-                            )
-                            if (updated == null) {
-                                errorMessage = "기록을 수정하지 못했어요"
+                            val saved = if (targetEdit == null) {
+                                createMemoryFact(
+                                    category = editCategory,
+                                    content = trimmed,
+                                    status = editStatus,
+                                    eventAt = composedEventAt.ifBlank { null },
+                                    place = editPlace.trim().ifBlank { null },
+                                )
                             } else {
+                                updateMemoryFact(
+                                    factId = targetEdit.factId,
+                                    content = trimmed,
+                                    status = editStatus,
+                                    eventAt = composedEventAt,
+                                    place = editPlace.trim(),
+                                )
+                            }
+                            if (saved == null) {
+                                errorMessage = if (targetEdit == null) "일정을 추가하지 못했어요" else "기록을 수정하지 못했어요"
+                            } else {
+                                showFactDialog = false
                                 editingFact = null
                                 loadFacts()
                             }
@@ -2363,7 +2562,7 @@ private fun MemoryFactsTab(
                     },
                 ) {
                     Text(
-                        text = if (busyFactId == targetEdit.factId) "저장 중..." else "저장",
+                        text = if (isSubmittingFact) "저장 중..." else if (targetEdit == null) "추가" else "저장",
                         fontWeight = FontWeight.Bold,
                         color = SsudamColors.SagePrimary,
                     )
@@ -2371,8 +2570,8 @@ private fun MemoryFactsTab(
             },
             dismissButton = {
                 TextButton(
-                    enabled = busyFactId == null,
-                    onClick = { editingFact = null },
+                    enabled = !isSubmittingFact,
+                    onClick = { showFactDialog = false; editingFact = null },
                 ) {
                     Text(
                         text = "취소",

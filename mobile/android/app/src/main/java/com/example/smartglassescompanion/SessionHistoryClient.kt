@@ -606,6 +606,32 @@ internal suspend fun queryMemoryFacts(
 internal suspend fun fetchMemoryFacts(): List<MemoryFactItem>? =
     queryMemoryFacts()?.items
 
+internal suspend fun createMemoryFact(
+    category: String = "schedule",
+    content: String,
+    status: String = "예정",
+    eventAt: String? = null,
+    place: String? = null,
+    isBookmarked: Boolean = false,
+): MemoryFactItem? {
+    var result: MemoryFactItem? = null
+    val payloadObj = JSONObject()
+        .put("category", category)
+        .put("content", content)
+        .put("status", status)
+        .put("is_bookmarked", isBookmarked)
+    if (!eventAt.isNullOrBlank()) payloadObj.put("event_at", eventAt.trim())
+    if (!place.isNullOrBlank()) payloadObj.put("place", place.trim())
+    val request = Request.Builder()
+        .url("$SERVER_BASE_URL/v1/memory-facts")
+        .post(payloadObj.toString().toRequestBody(jsonMediaType))
+        .build()
+    executeJson("Create memory fact", request) { json ->
+        result = json.toMemoryFactItem()
+    }
+    return result
+}
+
 internal suspend fun updateMemoryFact(
     factId: String,
     content: String,

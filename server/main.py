@@ -212,6 +212,15 @@ class SessionUpdateRequest(BaseModel):
     is_bookmarked: bool
 
 
+class MemoryFactCreateRequest(BaseModel):
+    category: Literal["meal", "medication", "schedule", "preference"] = "schedule"
+    content: str
+    status: Literal["완료", "예정", "미확인"] = "예정"
+    event_at: str | None = None
+    place: str | None = None
+    is_bookmarked: bool = False
+
+
 class MemoryFactUpdateRequest(BaseModel):
     content: str | None = None
     status: Literal["완료", "예정", "미확인"] | None = None
@@ -760,6 +769,24 @@ def list_memory_facts(
         "total": total,
         "has_more": (offset + len(items)) < total,
     }
+
+
+@app.post("/v1/memory-facts", status_code=201)
+def create_memory_fact(request: MemoryFactCreateRequest):
+    cleaned_content = request.content.strip()
+    if not cleaned_content:
+        raise HTTPException(status_code=422, detail="content must not be empty.")
+    try:
+        return storage.create_memory_fact(
+            category=request.category,
+            content=cleaned_content,
+            status=request.status,
+            event_at=request.event_at,
+            place=request.place,
+            is_bookmarked=request.is_bookmarked,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
 
 
 @app.patch("/v1/memory-facts/{fact_id}")
