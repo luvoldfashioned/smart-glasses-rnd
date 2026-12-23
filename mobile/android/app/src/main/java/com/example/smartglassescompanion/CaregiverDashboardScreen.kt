@@ -105,6 +105,14 @@ internal fun CaregiverDashboardScreen(onClose: () -> Unit) {
     var notesRefreshTick by remember { mutableIntStateOf(0) }
     var factsRefreshTick by remember { mutableIntStateOf(0) }
     var historyRefreshTick by remember { mutableIntStateOf(0) }
+    var notesStatusFilter by remember { mutableStateOf(FamilyNoteStatusFilter.ALL) }
+    var factsCategory by remember { mutableStateOf<String?>(null) }
+    var factsPeriod by remember { mutableStateOf(HistoryPeriodFilter.ALL) }
+    var factsSearchInput by remember { mutableStateOf("") }
+    var factsAppliedQuery by remember { mutableStateOf("") }
+    var historyPeriod by remember { mutableStateOf(HistoryPeriodFilter.ALL) }
+    var historySearchInput by remember { mutableStateOf("") }
+    var historyAppliedQuery by remember { mutableStateOf("") }
 
     BackHandler {
         onClose()
@@ -235,13 +243,33 @@ internal fun CaregiverDashboardScreen(onClose: () -> Unit) {
             pageSpacing = 16.dp,
         ) { page ->
             when (CaregiverTab.entries[page]) {
-                CaregiverTab.NOTES -> FamilyNotesTab(refreshTick = notesRefreshTick)
-                CaregiverTab.FACTS -> MemoryFactsTab(refreshTick = factsRefreshTick)
+                CaregiverTab.NOTES -> FamilyNotesTab(
+                    refreshTick = notesRefreshTick,
+                    selectedStatus = notesStatusFilter,
+                    onSelectedStatusChange = { notesStatusFilter = it },
+                )
+                CaregiverTab.FACTS -> MemoryFactsTab(
+                    refreshTick = factsRefreshTick,
+                    selectedCategory = factsCategory,
+                    onSelectedCategoryChange = { factsCategory = it },
+                    selectedPeriod = factsPeriod,
+                    onSelectedPeriodChange = { factsPeriod = it },
+                    searchInput = factsSearchInput,
+                    onSearchInputChange = { factsSearchInput = it },
+                    appliedQuery = factsAppliedQuery,
+                    onAppliedQueryChange = { factsAppliedQuery = it },
+                )
                 CaregiverTab.HISTORY -> SessionHistoryScreen(
                     onClose = onClose,
                     embedded = true,
                     refreshTick = historyRefreshTick,
                     onDetailOpenChange = { isHistoryDetailOpen = it },
+                    selectedPeriod = historyPeriod,
+                    onSelectedPeriodChange = { historyPeriod = it },
+                    searchInput = historySearchInput,
+                    onSearchInputChange = { historySearchInput = it },
+                    appliedQuery = historyAppliedQuery,
+                    onAppliedQueryChange = { historyAppliedQuery = it },
                 )
             }
         }
@@ -319,7 +347,11 @@ private data class GreetingReplacement(
 )
 
 @Composable
-private fun FamilyNotesTab(refreshTick: Int) {
+private fun FamilyNotesTab(
+    refreshTick: Int,
+    selectedStatus: FamilyNoteStatusFilter,
+    onSelectedStatusChange: (FamilyNoteStatusFilter) -> Unit,
+) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val prefs = remember(context) {
@@ -329,10 +361,10 @@ private fun FamilyNotesTab(refreshTick: Int) {
     var showAddAuthorDialog by remember { mutableStateOf(false) }
     var newAuthorInput by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf<List<FamilyNoteItem>?>(null) }
-    var selectedStatus by remember { mutableStateOf(FamilyNoteStatusFilter.ALL) }
     var notesTotal by remember { mutableStateOf(0) }
     var notesHasMore by remember { mutableStateOf(false) }
     var isLoadingMore by remember { mutableStateOf(false) }
+    var loadSeq by remember { mutableIntStateOf(0) }
     var isReorderMode by remember { mutableStateOf(false) }
     var isSavingOrder by remember { mutableStateOf(false) }
     var reorderDraft by remember { mutableStateOf<List<FamilyNoteItem>>(emptyList()) }
@@ -353,19 +385,23 @@ private fun FamilyNotesTab(refreshTick: Int) {
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     fun loadNotes(append: Boolean = false) {
+        val seq = ++loadSeq
+        val requestStatus = selectedStatus
+        val offset = if (append) notes.orEmpty().size else 0
+        if (append) {
+            isLoadingMore = true
+        } else {
+            isLoading = true
+            isLoadingMore = false
+        }
+        errorMessage = null
         scope.launch {
-            if (append) {
-                isLoadingMore = true
-            } else {
-                isLoading = true
-            }
-            errorMessage = null
-            val offset = if (append) notes.orEmpty().size else 0
             val loaded = queryFamilyNotes(
-                status = selectedStatus.queryValue,
+                status = requestStatus.queryValue,
                 limit = 20,
                 offset = offset,
             )
+            if (seq != loadSeq) return@launch
             if (loaded == null) {
                 errorMessage = "메모를 불러오지 못했어요"
             } else {
@@ -688,7 +724,7 @@ private fun FamilyNotesTab(refreshTick: Int) {
                             border = if (active) null else BorderStroke(1.dp, Color(0xFFE6E2D8)),
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
-                                .clickable { selectedStatus = filter },
+                                .clickable { onSelectedStatusChange(filter) },
                         ) {
                             Text(
                                 text = filter.label,
@@ -1461,18 +1497,26 @@ private fun RoutineCheckCircle(
 }
 
 @Composable
-private fun MemoryFactsTab(refreshTick: Int) {
+private fun MemoryFactsTab(
+    refreshTick: Int,
+    selectedCategory: String?,
+    onSelectedCategoryChange: (String?) -> Unit,
+    selectedPeriod: HistoryPeriodFilter,
+    onSelectedPeriodChange: (HistoryPeriodFilter) -> Unit,
+    searchInput: String,
+    onSearchInputChange: (String) -> Unit,
+    appliedQuery: String,
+    onAppliedQueryChange: (String) -> Unit,
+) {
     val scope = rememberCoroutineScope()
     var facts by remember { mutableStateOf<List<MemoryFactItem>?>(null) }
     var routines by remember { mutableStateOf<List<RoutineItem>?>(null) }
-    var selectedCategory by remember { mutableStateOf<String?>(null) }
-    var selectedPeriod by remember { mutableStateOf(HistoryPeriodFilter.ALL) }
-    var searchInput by remember { mutableStateOf("") }
-    var appliedQuery by remember { mutableStateOf("") }
     var factsTotal by remember { mutableStateOf(0) }
     var factsHasMore by remember { mutableStateOf(false) }
     var isLoadingMore by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
+    var loadSeq by remember { mutableIntStateOf(0) }
+    var routinesErrorMessage by remember { mutableStateOf<String?>(null) }
     var busyFactId by remember { mutableStateOf<String?>(null) }
     var busyRoutineId by remember { mutableStateOf<String?>(null) }
     var editingFact by remember { mutableStateOf<MemoryFactItem?>(null) }
@@ -1491,37 +1535,48 @@ private fun MemoryFactsTab(refreshTick: Int) {
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     fun loadFacts(append: Boolean = false) {
+        val seq = ++loadSeq
+        val requestCategory = selectedCategory
+        val requestPeriod = selectedPeriod
+        val requestQuery = appliedQuery
+        val offset = if (append) facts.orEmpty().size else 0
+        if (append) {
+            isLoadingMore = true
+        } else {
+            isLoading = true
+            isLoadingMore = false
+            routinesErrorMessage = null
+        }
+        errorMessage = null
         scope.launch {
-            if (append) {
-                isLoadingMore = true
-            } else {
-                isLoading = true
-            }
-            errorMessage = null
-            val (dateFrom, dateTo) = resolvePeriodDateRange(selectedPeriod)
-            val offset = if (append) facts.orEmpty().size else 0
+            val (dateFrom, dateTo) = resolvePeriodDateRange(requestPeriod)
             val loadedFacts = queryMemoryFacts(
-                category = selectedCategory,
+                category = requestCategory,
                 limit = 20,
                 offset = offset,
                 dateFrom = dateFrom,
                 dateTo = dateTo,
-                query = appliedQuery,
+                query = requestQuery,
             )
             val loadedRoutines = if (append) null else fetchRoutines()
-            if (loadedFacts == null && (append || loadedRoutines == null)) {
+            if (seq != loadSeq) return@launch
+            if (loadedFacts == null) {
                 errorMessage = "안부·일정 기록을 불러오지 못했어요"
             } else {
-                if (loadedFacts != null) {
-                    facts = if (append) {
-                        (facts.orEmpty() + loadedFacts.items).distinctBy { it.factId }
-                    } else {
-                        loadedFacts.items
-                    }
-                    factsTotal = loadedFacts.total
-                    factsHasMore = loadedFacts.hasMore
+                facts = if (append) {
+                    (facts.orEmpty() + loadedFacts.items).distinctBy { it.factId }
+                } else {
+                    loadedFacts.items
                 }
-                if (loadedRoutines != null) routines = loadedRoutines
+                factsTotal = loadedFacts.total
+                factsHasMore = loadedFacts.hasMore
+            }
+            if (!append) {
+                if (loadedRoutines == null) {
+                    routinesErrorMessage = "챙김 루틴을 불러오지 못했어요"
+                } else {
+                    routines = loadedRoutines
+                }
             }
             isLoading = false
             isLoadingMore = false
@@ -1607,6 +1662,15 @@ private fun MemoryFactsTab(refreshTick: Int) {
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                             )
                         }
+                    }
+
+                    routinesErrorMessage?.let { message ->
+                        Text(
+                            text = message,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = SsudamColors.Terracotta,
+                        )
                     }
 
                     if (routineList.isEmpty()) {
@@ -1743,7 +1807,7 @@ private fun MemoryFactsTab(refreshTick: Int) {
                             border = if (active) null else BorderStroke(1.dp, Color(0xFFE6E2D8)),
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
-                                .clickable { selectedCategory = categoryKey },
+                                .clickable { onSelectedCategoryChange(categoryKey) },
                         ) {
                             Text(
                                 text = label,
@@ -1773,7 +1837,7 @@ private fun MemoryFactsTab(refreshTick: Int) {
                             ),
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
-                                .clickable { selectedPeriod = period },
+                                .clickable { onSelectedPeriodChange(period) },
                         ) {
                             Text(
                                 text = period.label,
@@ -1792,7 +1856,7 @@ private fun MemoryFactsTab(refreshTick: Int) {
                 ) {
                     OutlinedTextField(
                         value = searchInput,
-                        onValueChange = { searchInput = it.replace("\n", "") },
+                        onValueChange = { onSearchInputChange(it.replace("\n", "")) },
                         singleLine = true,
                         modifier = Modifier.weight(1f),
                         placeholder = {
@@ -1814,7 +1878,7 @@ private fun MemoryFactsTab(refreshTick: Int) {
                         label = "검색",
                         containerColor = SsudamColors.SagePrimary,
                         contentColor = Color.White,
-                        onClick = { appliedQuery = searchInput.trim() },
+                        onClick = { onAppliedQueryChange(searchInput.trim()) },
                     )
                     if (appliedQuery.isNotEmpty() || searchInput.isNotEmpty()) {
                         Text(
@@ -1825,8 +1889,8 @@ private fun MemoryFactsTab(refreshTick: Int) {
                             modifier = Modifier
                                 .clip(RoundedCornerShape(10.dp))
                                 .clickable {
-                                    searchInput = ""
-                                    appliedQuery = ""
+                                    onSearchInputChange("")
+                                    onAppliedQueryChange("")
                                 }
                                 .padding(horizontal = 6.dp, vertical = 6.dp),
                         )

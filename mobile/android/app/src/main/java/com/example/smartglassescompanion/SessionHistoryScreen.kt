@@ -43,6 +43,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -112,16 +113,35 @@ internal fun SessionHistoryScreen(
     embedded: Boolean = false,
     refreshTick: Int = 0,
     onDetailOpenChange: (Boolean) -> Unit = {},
+    selectedPeriod: HistoryPeriodFilter? = null,
+    onSelectedPeriodChange: ((HistoryPeriodFilter) -> Unit)? = null,
+    searchInput: String? = null,
+    onSearchInputChange: ((String) -> Unit)? = null,
+    appliedQuery: String? = null,
+    onAppliedQueryChange: ((String) -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     var sessions by remember { mutableStateOf<List<SessionSummaryItem>?>(null) }
-    var selectedPeriod by remember { mutableStateOf(HistoryPeriodFilter.ALL) }
-    var searchInput by remember { mutableStateOf("") }
-    var appliedQuery by remember { mutableStateOf("") }
+    var localPeriod by remember { mutableStateOf(HistoryPeriodFilter.ALL) }
+    var localSearchInput by remember { mutableStateOf("") }
+    var localAppliedQuery by remember { mutableStateOf("") }
+    val activePeriod = selectedPeriod ?: localPeriod
+    val activeSearchInput = searchInput ?: localSearchInput
+    val activeAppliedQuery = appliedQuery ?: localAppliedQuery
+    val updatePeriod: (HistoryPeriodFilter) -> Unit = { next ->
+        if (onSelectedPeriodChange != null) onSelectedPeriodChange(next) else localPeriod = next
+    }
+    val updateSearchInput: (String) -> Unit = { next ->
+        if (onSearchInputChange != null) onSearchInputChange(next) else localSearchInput = next
+    }
+    val updateAppliedQuery: (String) -> Unit = { next ->
+        if (onAppliedQueryChange != null) onAppliedQueryChange(next) else localAppliedQuery = next
+    }
     var sessionsTotal by remember { mutableStateOf(0) }
     var sessionsHasMore by remember { mutableStateOf(false) }
     var isLoadingMore by remember { mutableStateOf(false) }
+    var loadSeq by remember { mutableIntStateOf(0) }
     var selectedDetail by remember { mutableStateOf<SessionDetail?>(null) }
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -132,22 +152,27 @@ internal fun SessionHistoryScreen(
     val selectionMode = selectedIds.isNotEmpty()
 
     fun loadSessions(append: Boolean = false) {
+        val seq = ++loadSeq
+        val requestPeriod = activePeriod
+        val requestQuery = activeAppliedQuery
+        val offset = if (append) sessions.orEmpty().size else 0
+        if (append) {
+            isLoadingMore = true
+        } else {
+            isLoading = true
+            isLoadingMore = false
+        }
+        errorMessage = null
         scope.launch {
-            if (append) {
-                isLoadingMore = true
-            } else {
-                isLoading = true
-            }
-            errorMessage = null
-            val (dateFrom, dateTo) = resolvePeriodDateRange(selectedPeriod)
-            val offset = if (append) sessions.orEmpty().size else 0
+            val (dateFrom, dateTo) = resolvePeriodDateRange(requestPeriod)
             val loaded = queryServerSessions(
                 limit = 20,
                 offset = offset,
                 dateFrom = dateFrom,
                 dateTo = dateTo,
-                query = appliedQuery,
+                query = requestQuery,
             )
+            if (seq != loadSeq) return@launch
             if (loaded == null) {
                 errorMessage = "이야기 목록을 불러오지 못했어요"
             } else {
@@ -164,7 +189,7 @@ internal fun SessionHistoryScreen(
         }
     }
 
-    LaunchedEffect(refreshTick, selectedPeriod, appliedQuery) {
+    LaunchedEffect(refreshTick, activePeriod, activeAppliedQuery) {
         selectedIds = emptySet()
         loadSessions(append = false)
     }
@@ -324,7 +349,7 @@ internal fun SessionHistoryScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     HistoryPeriodFilter.entries.forEach { period ->
-                        val active = period == selectedPeriod
+                        val active = period == activePeriod
                         Surface(
                             shape = RoundedCornerShape(50),
                             color = if (active) SsudamColors.SageTint else Color.Transparent,
@@ -334,7 +359,7 @@ internal fun SessionHistoryScreen(
                             ),
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
-                                .clickable { selectedPeriod = period },
+                                .clickable { updatePeriod(period) },
                         ) {
                             Text(
                                 text = period.label,
@@ -352,8 +377,8 @@ internal fun SessionHistoryScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     OutlinedTextField(
-                        value = searchInput,
-                        onValueChange = { searchInput = it.replace("\n", "") },
+                        value = activeSearchInput,
+                        onValueChange = { updateSearchInput(it.replace("\n", "")) },
                         singleLine = true,
                         modifier = Modifier.weight(1f),
                         placeholder = {
@@ -375,9 +400,9 @@ internal fun SessionHistoryScreen(
                         label = "검색",
                         containerColor = SsudamColors.SagePrimary,
                         contentColor = Color.White,
-                        onClick = { appliedQuery = searchInput.trim() },
+                        onClick = { updateAppliedQuery(activeSearchInput.trim()) },
                     )
-                    if (appliedQuery.isNotEmpty() || searchInput.isNotEmpty()) {
+                    if (activeAppliedQuery.isNotEmpty() || activeSearchInput.isNotEmpty()) {
                         Text(
                             text = "초기화",
                             fontSize = 12.sp,
@@ -386,8 +411,8 @@ internal fun SessionHistoryScreen(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(10.dp))
                                 .clickable {
-                                    searchInput = ""
-                                    appliedQuery = ""
+                                    updateSearchInput("")
+                                    updateAppliedQuery("")
                                 }
                                 .padding(horizontal = 6.dp, vertical = 6.dp),
                         )
