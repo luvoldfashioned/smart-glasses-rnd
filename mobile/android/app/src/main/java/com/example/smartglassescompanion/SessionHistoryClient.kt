@@ -48,10 +48,42 @@ internal data class FamilyNoteItem(
     val noteId: String,
     val author: String,
     val content: String,
+    val sortOrder: Int = 0,
+    val deliverOnGreeting: Boolean = false,
+    val expiresAt: String? = null,
+    val status: String = "pending",
     val isPriority: Boolean = false,
     val createdAt: String,
     val deliveredAt: String?,
 )
+
+internal enum class FamilyNoteExpiryOption(val label: String) {
+    NONE("기한 없음"),
+    TODAY("오늘까지"),
+    TOMORROW("내일까지"),
+}
+
+internal sealed interface CreateFamilyNoteResult {
+    data class Success(val item: FamilyNoteItem) : CreateFamilyNoteResult
+    data object GreetingConflict : CreateFamilyNoteResult
+    data object Failed : CreateFamilyNoteResult
+}
+
+internal fun resolveNoteExpiryIso(option: FamilyNoteExpiryOption): String? {
+    if (option == FamilyNoteExpiryOption.NONE) return null
+    val cal = Calendar.getInstance(java.util.TimeZone.getTimeZone("Asia/Seoul"))
+    cal.set(Calendar.HOUR_OF_DAY, 0)
+    cal.set(Calendar.MINUTE, 0)
+    cal.set(Calendar.SECOND, 0)
+    cal.set(Calendar.MILLISECOND, 0)
+    cal.add(Calendar.DAY_OF_MONTH, if (option == FamilyNoteExpiryOption.TODAY) 1 else 2)
+    return String.format(
+        "%04d-%02d-%02dT00:00:00+09:00",
+        cal.get(Calendar.YEAR),
+        cal.get(Calendar.MONTH) + 1,
+        cal.get(Calendar.DAY_OF_MONTH),
+    )
+}
 
 internal data class MemoryFactItem(
     val factId: String,
@@ -288,14 +320,23 @@ internal suspend fun fetchServerSessionDetail(sessionId: String): SessionDetail?
     return result
 }
 
-private fun JSONObject.toFamilyNoteItem(): FamilyNoteItem = FamilyNoteItem(
-    noteId = optString("note_id"),
-    author = optString("author"),
-    content = optString("content"),
-    isPriority = optBoolean("is_priority", false),
-    createdAt = optString("created_at"),
-    deliveredAt = if (isNull("delivered_at")) null else optString("delivered_at").takeIf { it.isNotBlank() },
-)
+private fun JSONObject.toFamilyNoteItem(): FamilyNoteItem {
+    val deliveredAt = if (isNull("delivered_at")) null else optString("delivered_at").takeIf { it.isNotBlank() }
+    val expiresAt = if (isNull("expires_at")) null else optString("expires_at").takeIf { it.isNotBlank() }
+    val deliverOnGreeting = optBoolean("deliver_on_greeting", optBoolean("is_priority", false))
+    return FamilyNoteItem(
+        noteId = optString("note_id"),
+        author = optString("author"),
+        content = optString("content"),
+        sortOrder = optInt("sort_order", 0),
+        deliverOnGreeting = deliverOnGreeting,
+        expiresAt = expiresAt,
+        status = optString("status").ifBlank { if (deliveredAt != null) "delivered" else "pending" },
+        isPriority = deliverOnGreeting,
+        createdAt = optString("created_at"),
+        deliveredAt = deliveredAt,
+    )
+}
 
 private fun JSONObject.toMemoryFactItem(): MemoryFactItem = MemoryFactItem(
     factId = optString("fact_id"),
@@ -332,23 +373,43 @@ internal suspend fun fetchFamilyNotes(includeDelivered: Boolean = true): List<Fa
 internal suspend fun createFamilyNote(
     author: String,
     content: String,
-    isPriority: Boolean = false,
-): FamilyNoteItem? {
-    var result: FamilyNoteItem? = null
-    val payload = JSONObject()
+    deliverOnGreeting: Boolean = false,
+    expiresAt: String? = null,
+    replaceGreeting: Boolean = false,
+): CreateFamilyNoteResult = withContext(Dispatchers.IO) {
+    val jsonObj = JSONObject()
         .put("author", author)
         .put("content", content)
-        .put("is_priority", isPriority)
-        .toString()
-        .toRequestBody(jsonMediaType)
+        .put("deliver_on_greeting", deliverOnGreeting)
+        .put("replace_greeting", replaceGreeting)
+    if (!expiresAt.isNullOrBlank()) {
+        jsonObj.put("expires_at", expiresAt)
+    }
+    val payload = jsonObj.toString().toRequestBody(jsonMediaType)
     val request = Request.Builder()
         .url("$SERVER_BASE_URL/v1/family-notes")
         .post(payload)
         .build()
-    executeJson("Create family note", request) { json ->
-        result = json.toFamilyNoteItem()
+    try {
+        historyClient.newCall(request).execute().use { response ->
+            if (response.code == 409) {
+                return@withContext CreateFamilyNoteResult.GreetingConflict
+            }
+            if (!response.isSuccessful) {
+                Log.w("SsudamHistory", "Create family note failed (HTTP ${response.code})")
+                return@withContext CreateFamilyNoteResult.Failed
+            }
+            val body = response.body?.string().orEmpty()
+            val parsed = (if (body.isBlank()) JSONObject() else JSONObject(body)).toFamilyNoteItem()
+            CreateFamilyNoteResult.Success(parsed)
+        }
+    } catch (e: IOException) {
+        Log.w("SsudamHistory", "Create family note IO error (${e.javaClass.simpleName})")
+        CreateFamilyNoteResult.Failed
+    } catch (_: JSONException) {
+        Log.w("SsudamHistory", "Create family note returned invalid JSON")
+        CreateFamilyNoteResult.Failed
     }
-    return result
 }
 
 internal suspend fun resendFamilyNote(noteId: String): FamilyNoteItem? {
