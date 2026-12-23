@@ -1,5 +1,7 @@
 from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta, timezone
+import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -581,6 +583,101 @@ class GreetingNoteConflictError(Exception):
         super().__init__("Greeting selection changed.")
         self.current_note_id = current["id"] if current else None
         self.content = current["content"] if current else None
+
+
+class QueueOrderConflictError(Exception):
+    """Raised when the pending family-note queue changed since the caller read it."""
+
+
+def _compute_queue_version(conn: sqlite3.Connection, now_iso: str) -> str:
+    rows = conn.execute(
+        """
+        SELECT id, sort_order, deliver_on_greeting, expires_at
+        FROM family_notes
+        WHERE delivered_at IS NULL
+          AND (expires_at IS NULL OR expires_at > ?)
+        ORDER BY sort_order ASC, created_at ASC, id ASC
+        """,
+        (now_iso,),
+    ).fetchall()
+    payload = [
+        [r["id"], int(r["sort_order"]), int(r["deliver_on_greeting"]), r["expires_at"]]
+        for r in rows
+    ]
+    digest = hashlib.sha256(json.dumps(payload, separators=(",", ":")).encode("utf-8")).hexdigest()
+    return digest[:16]
+
+
+def get_family_note_queue_version(
+    db_path: Path | None = None,
+    now: datetime | None = None,
+) -> str:
+    init_db(db_path)
+    now_iso = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
+    with closing(_connect(db_path)) as conn:
+        return _compute_queue_version(conn, now_iso)
+
+
+def reorder_family_notes(
+    ordered_ids: list[str],
+    greeting_note_id: str | None,
+    version: str,
+    db_path: Path | None = None,
+    now: datetime | None = None,
+) -> dict:
+    init_db(db_path)
+    cleaned_ids = [nid.strip() for nid in ordered_ids if isinstance(nid, str) and nid.strip()]
+    if len(cleaned_ids) != len(ordered_ids) or len(set(cleaned_ids)) != len(cleaned_ids):
+        raise ValueError("ordered_ids must contain unique non-empty note IDs.")
+    target_greeting = greeting_note_id.strip() if isinstance(greeting_note_id, str) and greeting_note_id.strip() else None
+    with closing(_connect(db_path)) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        now_iso = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
+        _clear_expired_greeting_notes(conn, now_iso)
+        current_version = _compute_queue_version(conn, now_iso)
+        if version != current_version:
+            raise QueueOrderConflictError("Queue changed. Please refresh and try again.")
+        active_rows = conn.execute(
+            """
+            SELECT id
+            FROM family_notes
+            WHERE delivered_at IS NULL
+              AND (expires_at IS NULL OR expires_at > ?)
+            ORDER BY sort_order ASC, created_at ASC, id ASC
+            """,
+            (now_iso,),
+        ).fetchall()
+        active_id_set = {row["id"] for row in active_rows}
+        if set(cleaned_ids) != active_id_set:
+            raise ValueError("ordered_ids must match all active pending note IDs exactly.")
+        if target_greeting is not None:
+            if not cleaned_ids or target_greeting != cleaned_ids[0]:
+                raise ValueError("greeting_note_id must be null or match the first note in ordered_ids.")
+        for order_idx, note_id in enumerate(cleaned_ids, start=1):
+            greeting_flag = 1 if note_id == target_greeting else 0
+            conn.execute(
+                """
+                UPDATE family_notes
+                SET sort_order = ?, deliver_on_greeting = ?
+                WHERE id = ?
+                """,
+                (order_idx, greeting_flag, note_id),
+            )
+        new_version = _compute_queue_version(conn, now_iso)
+        updated_rows = conn.execute(
+            """
+            SELECT id AS note_id, author, content, sort_order, deliver_on_greeting, expires_at, created_at, delivered_at
+            FROM family_notes
+            WHERE delivered_at IS NULL
+              AND (expires_at IS NULL OR expires_at > ?)
+            ORDER BY sort_order ASC, created_at ASC, id ASC
+            """,
+            (now_iso,),
+        ).fetchall()
+    return {
+        "notes": [_row_to_family_note(row, now_iso) for row in updated_rows],
+        "queue_version": new_version,
+    }
 
 
 def normalize_expires_at(value: str | None) -> str | None:
