@@ -323,14 +323,27 @@ def init_db(db_path: Path | None = None) -> None:
                 completed_date TEXT NOT NULL,
                 completed_at TEXT NOT NULL,
                 source TEXT NOT NULL DEFAULT 'caregiver',
+                title_at_completion TEXT,
+                time_at_completion TEXT,
                 PRIMARY KEY (routine_id, completed_date),
                 FOREIGN KEY (routine_id) REFERENCES routines(id) ON DELETE CASCADE
             )
             """
         )
+        log_columns = {row["name"] for row in conn.execute("PRAGMA table_info(routine_logs)")}
+        if "title_at_completion" not in log_columns:
+            conn.execute("ALTER TABLE routine_logs ADD COLUMN title_at_completion TEXT")
+        if "time_at_completion" not in log_columns:
+            conn.execute("ALTER TABLE routine_logs ADD COLUMN time_at_completion TEXT")
+        conn.execute("""
+            UPDATE routine_logs
+            SET title_at_completion = COALESCE(title_at_completion, (SELECT title FROM routines WHERE id = routine_id)),
+                time_at_completion = COALESCE(time_at_completion, (SELECT time_of_day FROM routines WHERE id = routine_id))
+            WHERE title_at_completion IS NULL OR time_at_completion IS NULL
+        """)
         legacy_rows = conn.execute(
             """
-            SELECT id, last_completed_date, created_at
+            SELECT id, last_completed_date, created_at, title, time_of_day
             FROM routines
             WHERE last_completed_date IS NOT NULL AND last_completed_date != ''
             """
@@ -338,10 +351,10 @@ def init_db(db_path: Path | None = None) -> None:
         for row in legacy_rows:
             conn.execute(
                 """
-                INSERT OR IGNORE INTO routine_logs (routine_id, completed_date, completed_at, source)
-                VALUES (?, ?, ?, 'legacy')
+                INSERT OR IGNORE INTO routine_logs (routine_id, completed_date, completed_at, source, title_at_completion, time_at_completion)
+                VALUES (?, ?, ?, 'legacy', ?, ?)
                 """,
-                (row["id"], row["last_completed_date"], row["created_at"]),
+                (row["id"], row["last_completed_date"], row["created_at"], row["title"], row["time_of_day"]),
             )
 
 
@@ -462,7 +475,7 @@ def set_session_bookmarked(
 
 
 def query_sessions(
-    limit: int = 20,
+    limit: int | None = 20,
     offset: int = 0,
     date_from: str | None = None,
     date_to: str | None = None,
@@ -503,7 +516,7 @@ def query_sessions(
         filtered.append(item)
     total = len(filtered)
     safe_offset = max(0, offset)
-    return filtered[safe_offset : safe_offset + max(0, limit)], total
+    return filtered[safe_offset : None if limit is None else safe_offset + max(0, limit)], total
 
 
 def list_sessions(
@@ -1234,7 +1247,7 @@ def upsert_memory_facts(
 
 def query_memory_facts(
     category: str | None = None,
-    limit: int = 20,
+    limit: int | None = 20,
     offset: int = 0,
     date_from: str | None = None,
     date_to: str | None = None,
@@ -1319,7 +1332,7 @@ def query_memory_facts(
         filtered.append(item)
     total = len(filtered)
     safe_offset = max(0, offset)
-    return filtered[safe_offset : safe_offset + max(0, limit)], total
+    return filtered[safe_offset : None if limit is None else safe_offset + max(0, limit)], total
 
 
 def list_memory_facts(
@@ -1498,8 +1511,9 @@ def update_memory_fact(
     init_db(db_path)
     updated_at = datetime.now(timezone.utc).isoformat()
     with closing(_connect(db_path)) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
         existing = conn.execute(
-            "SELECT content, status, event_at, place, is_bookmarked FROM memory_facts WHERE id = ?",
+            "SELECT content, status, event_at, place, is_bookmarked, updated_at FROM memory_facts WHERE id = ?",
             (fact_id,),
         ).fetchone()
         if existing is None:
@@ -1513,6 +1527,10 @@ def update_memory_fact(
             if is_bookmarked is _UNSET
             else int(bool(is_bookmarked))
         )
+        if (next_content, next_status, next_event_at, next_place) == (
+            existing["content"], existing["status"], existing["event_at"], existing["place"]
+        ):
+            updated_at = existing["updated_at"]
         conn.execute(
             """
             UPDATE memory_facts
@@ -1680,10 +1698,10 @@ def update_routine(
             completed_at = datetime.now(timezone.utc).isoformat()
             conn.execute(
                 """
-                INSERT OR REPLACE INTO routine_logs (routine_id, completed_date, completed_at, source)
-                VALUES (?, ?, ?, 'caregiver')
+                INSERT OR IGNORE INTO routine_logs (routine_id, completed_date, completed_at, source, title_at_completion, time_at_completion)
+                VALUES (?, ?, ?, 'caregiver', ?, ?)
                 """,
-                (routine_id, today_label, completed_at),
+                (routine_id, today_label, completed_at, next_title, next_slot),
             )
             next_completed = today_label
         else:
@@ -1739,10 +1757,10 @@ def mark_routines_completed(
             if cursor.rowcount > 0:
                 conn.execute(
                     """
-                    INSERT OR IGNORE INTO routine_logs (routine_id, completed_date, completed_at, source)
-                    VALUES (?, ?, ?, 'voice')
+                    INSERT OR IGNORE INTO routine_logs (routine_id, completed_date, completed_at, source, title_at_completion, time_at_completion)
+                    SELECT id, ?, ?, 'voice', title, time_of_day FROM routines WHERE id = ?
                     """,
-                    (rid, completed_date, completed_at),
+                    (completed_date, completed_at, rid),
                 )
                 marked.append(rid)
     return marked
@@ -1842,14 +1860,14 @@ def get_calendar_day_detail(
     if norm_date is None:
         raise ValueError("Date must be YYYY-MM-DD.")
     sessions, _ = query_sessions(
-        limit=100,
+        limit=None,
         offset=0,
         date_from=norm_date,
         date_to=norm_date,
         db_path=db_path,
     )
     facts, _ = query_memory_facts(
-        limit=100,
+        limit=None,
         offset=0,
         date_from=norm_date,
         date_to=norm_date,
@@ -1894,8 +1912,8 @@ def list_routine_logs(
             f"""
             SELECT
                 l.routine_id,
-                r.title,
-                r.time_of_day,
+                COALESCE(l.title_at_completion, r.title) AS title,
+                COALESCE(l.time_at_completion, r.time_of_day) AS time_of_day,
                 l.completed_date,
                 l.completed_at,
                 l.source

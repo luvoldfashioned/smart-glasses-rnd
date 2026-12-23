@@ -3438,3 +3438,47 @@ def test_caregiver_manual_schedule_create_and_edit_time_tbd(tmp_path, monkeypatc
     )
     assert back_tbd.status_code == 200
     assert back_tbd.json()["event_at"] == "2026-12-26"
+
+
+def test_bookmark_preserves_original_fact_date(tmp_path, monkeypatch):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    client = TestClient(main.app)
+    fact = client.post("/v1/memory-facts", json={
+        "category": "meal", "content": "국수", "status": "완료"
+    }).json()
+    with storage.closing(storage._connect()) as conn, conn:
+        conn.execute(
+            "UPDATE memory_facts SET updated_at = ? WHERE id = ?",
+            ("2026-10-16T11:00:00+00:00", fact["fact_id"]),
+        )
+    for bookmarked in (True, False):
+        response = client.patch("/v1/memory-facts/" + fact["fact_id"], json={
+            "is_bookmarked": bookmarked,
+        })
+        assert response.status_code == 200
+        assert response.json()["updated_at"] == "2026-10-16T11:00:00+00:00"
+        day = client.get("/v1/calendar/day?date=2026-10-16").json()
+        assert len(day["facts"]) == 1
+        assert day["facts"][0]["is_bookmarked"] is bookmarked
+
+
+def test_routine_history_preserves_completion_title(tmp_path):
+    db = tmp_path / "history.db"
+    rid = storage.create_routine("아침 독서", "아침", db_path=db)["routine_id"]
+    storage.mark_routines_completed([rid], "2026-10-15", db_path=db)
+    storage.update_routine(rid, title="밤 산책", time_of_day="저녁", db_path=db)
+    log = storage.list_routine_logs(date_from="2026-10-15", db_path=db)[0]
+    assert log["title"] == "아침 독서"
+    assert log["time_of_day"] == "아침"
+
+
+def test_calendar_day_includes_all_matching_records(tmp_path):
+    db = tmp_path / "calendar.db"
+    storage.init_db(db)
+    with storage.closing(storage._connect(db)) as conn, conn:
+        conn.executemany(
+            "INSERT INTO memory_facts(id, category, content, fact_key, event_at, updated_at) "
+            "VALUES (?, 'schedule', '약속', ?, '2027-01-02', '2026-12-23T00:00:00Z')",
+            [(str(i), str(i)) for i in range(101)],
+        )
+    assert len(storage.get_calendar_day_detail("2027-01-02", db)["facts"]) == 101
