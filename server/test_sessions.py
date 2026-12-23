@@ -3195,3 +3195,92 @@ def test_reorder_family_notes_conflicts_when_note_expires_during_edit(tmp_path):
             db_path=db,
             now=t_exp,
         )
+
+
+def test_session_bookmark_toggle_and_filter_api(tmp_path, monkeypatch):
+    db = tmp_path / "test.db"
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(db))
+    client = TestClient(main.app)
+
+    s1 = storage.create_session(db_path=db)["session_id"]
+    s2 = storage.create_session(db_path=db)["session_id"]
+    storage.upsert_turn(s1, 1, "병원 다녀왔어", "고생하셨어요.", db_path=db)
+    storage.upsert_turn(s2, 1, "산책했어", "좋으셨겠어요.", db_path=db)
+    storage.complete_session(s1, "병원 방문 이야기", db_path=db)
+    storage.complete_session(s2, "산책 이야기", db_path=db)
+
+    missing = client.patch("/v1/sessions/unknown-id", json={"is_bookmarked": True})
+    assert missing.status_code == 404
+
+    patched = client.patch(f"/v1/sessions/{s1}", json={"is_bookmarked": True})
+    assert patched.status_code == 200
+    assert patched.json()["is_bookmarked"] is True
+
+    detail = client.get(f"/v1/sessions/{s1}")
+    assert detail.status_code == 200
+    assert detail.json()["is_bookmarked"] is True
+
+    only = client.get("/v1/sessions?bookmarked_only=true")
+    assert only.status_code == 200
+    assert only.json()["total"] == 1
+    assert [s["session_id"] for s in only.json()["sessions"]] == [s1]
+    assert only.json()["sessions"][0]["is_bookmarked"] is True
+
+    unpatched = client.patch(f"/v1/sessions/{s1}", json={"is_bookmarked": False})
+    assert unpatched.status_code == 200
+    assert unpatched.json()["is_bookmarked"] is False
+    assert client.get("/v1/sessions?bookmarked_only=true").json()["total"] == 0
+
+
+def test_memory_fact_bookmark_toggle_filter_and_family_note_isolation(tmp_path, monkeypatch):
+    db = tmp_path / "test.db"
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(db))
+    client = TestClient(main.app)
+
+    s1 = storage.create_session(db_path=db)["session_id"]
+    storage.upsert_memory_facts(
+        s1,
+        [
+            {
+                "category": "schedule",
+                "fact_key": "내과_진료",
+                "content": "내일 오전 10시 내과 진료",
+                "status": "예정",
+                "event_at": "2026-12-24T10:00",
+                "place": "서울내과",
+            },
+            {
+                "category": "meal",
+                "fact_key": "점심_식사",
+                "content": "점심에 된장찌개 드심",
+                "status": "완료",
+            },
+        ],
+        db_path=db,
+    )
+    note_a = storage.create_family_note("첫 번째 메모", db_path=db)
+    note_b = storage.create_family_note("두 번째 메모", db_path=db)
+
+    all_facts = client.get("/v1/memory-facts").json()["facts"]
+    sched = next(f for f in all_facts if f["fact_key"] == "내과_진료")
+    assert sched["is_bookmarked"] is False
+
+    patched = client.patch(f"/v1/memory-facts/{sched['fact_id']}", json={"is_bookmarked": True})
+    assert patched.status_code == 200
+    body = patched.json()
+    assert body["is_bookmarked"] is True
+    assert body["content"] == "내일 오전 10시 내과 진료"
+    assert body["place"] == "서울내과"
+    assert body["event_at"] == "2026-12-24T10:00"
+
+    filtered = client.get("/v1/memory-facts?bookmarked_only=true&category=schedule&q=내과")
+    assert filtered.status_code == 200
+    assert filtered.json()["total"] == 1
+    assert filtered.json()["facts"][0]["fact_id"] == sched["fact_id"]
+
+    meal_only = client.get("/v1/memory-facts?bookmarked_only=true&category=meal")
+    assert meal_only.status_code == 200
+    assert meal_only.json()["total"] == 0
+
+    live_notes = storage.list_live_family_notes(limit=3, db_path=db)
+    assert [n["note_id"] for n in live_notes] == [note_a["note_id"], note_b["note_id"]]

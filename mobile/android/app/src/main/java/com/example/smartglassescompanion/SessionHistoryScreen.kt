@@ -115,6 +115,8 @@ internal fun SessionHistoryScreen(
     onDetailOpenChange: (Boolean) -> Unit = {},
     selectedPeriod: HistoryPeriodFilter? = null,
     onSelectedPeriodChange: ((HistoryPeriodFilter) -> Unit)? = null,
+    bookmarkedOnly: Boolean? = null,
+    onBookmarkedOnlyChange: ((Boolean) -> Unit)? = null,
     searchInput: String? = null,
     onSearchInputChange: ((String) -> Unit)? = null,
     appliedQuery: String? = null,
@@ -124,13 +126,18 @@ internal fun SessionHistoryScreen(
     val haptic = LocalHapticFeedback.current
     var sessions by remember { mutableStateOf<List<SessionSummaryItem>?>(null) }
     var localPeriod by remember { mutableStateOf(HistoryPeriodFilter.ALL) }
+    var localBookmarkedOnly by remember { mutableStateOf(false) }
     var localSearchInput by remember { mutableStateOf("") }
     var localAppliedQuery by remember { mutableStateOf("") }
     val activePeriod = selectedPeriod ?: localPeriod
+    val activeBookmarkedOnly = bookmarkedOnly ?: localBookmarkedOnly
     val activeSearchInput = searchInput ?: localSearchInput
     val activeAppliedQuery = appliedQuery ?: localAppliedQuery
     val updatePeriod: (HistoryPeriodFilter) -> Unit = { next ->
         if (onSelectedPeriodChange != null) onSelectedPeriodChange(next) else localPeriod = next
+    }
+    val updateBookmarkedOnly: (Boolean) -> Unit = { next ->
+        if (onBookmarkedOnlyChange != null) onBookmarkedOnlyChange(next) else localBookmarkedOnly = next
     }
     val updateSearchInput: (String) -> Unit = { next ->
         if (onSearchInputChange != null) onSearchInputChange(next) else localSearchInput = next
@@ -142,6 +149,7 @@ internal fun SessionHistoryScreen(
     var sessionsHasMore by remember { mutableStateOf(false) }
     var isLoadingMore by remember { mutableStateOf(false) }
     var loadSeq by remember { mutableIntStateOf(0) }
+    var busyBookmarkId by remember { mutableStateOf<String?>(null) }
     var selectedDetail by remember { mutableStateOf<SessionDetail?>(null) }
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -154,6 +162,7 @@ internal fun SessionHistoryScreen(
     fun loadSessions(append: Boolean = false) {
         val seq = ++loadSeq
         val requestPeriod = activePeriod
+        val requestBookmarkedOnly = activeBookmarkedOnly
         val requestQuery = activeAppliedQuery
         val offset = if (append) sessions.orEmpty().size else 0
         if (append) {
@@ -171,6 +180,7 @@ internal fun SessionHistoryScreen(
                 dateFrom = dateFrom,
                 dateTo = dateTo,
                 query = requestQuery,
+                bookmarkedOnly = requestBookmarkedOnly,
             )
             if (seq != loadSeq) return@launch
             if (loaded == null) {
@@ -189,7 +199,7 @@ internal fun SessionHistoryScreen(
         }
     }
 
-    LaunchedEffect(refreshTick, activePeriod, activeAppliedQuery) {
+    LaunchedEffect(refreshTick, activePeriod, activeBookmarkedOnly, activeAppliedQuery) {
         selectedIds = emptySet()
         loadSessions(append = false)
     }
@@ -369,6 +379,25 @@ internal fun SessionHistoryScreen(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                             )
                         }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = if (activeBookmarkedOnly) Color(0xFFFFF4DF) else Color.Transparent,
+                        border = BorderStroke(
+                            1.dp,
+                            if (activeBookmarkedOnly) Color(0xFFD69E2E) else Color(0xFFE6E2D8),
+                        ),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable { updateBookmarkedOnly(!activeBookmarkedOnly) },
+                    ) {
+                        Text(
+                            text = if (activeBookmarkedOnly) "★ 중요만" else "☆ 중요",
+                            fontSize = 12.sp,
+                            fontWeight = if (activeBookmarkedOnly) FontWeight.Bold else FontWeight.Medium,
+                            color = if (activeBookmarkedOnly) Color(0xFF9A6A10) else SsudamColors.TextSecondary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
                     }
                 }
                 Row(
@@ -598,12 +627,43 @@ internal fun SessionHistoryScreen(
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
-                                            Text(
-                                                text = formatSessionTime(item.startedAt),
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = SsudamColors.SagePrimary,
-                                            )
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Text(
+                                                    text = if (item.isBookmarked) "★" else "☆",
+                                                    fontSize = 16.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (item.isBookmarked) Color(0xFFD69E2E) else SsudamColors.TextSecondary.copy(alpha = 0.55f),
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .clickable(enabled = !selectionMode && !isDeleting && busyBookmarkId == null) {
+                                                            scope.launch {
+                                                                busyBookmarkId = item.sessionId
+                                                                errorMessage = null
+                                                                val updated = setSessionBookmarked(item.sessionId, !item.isBookmarked)
+                                                                if (updated == null) {
+                                                                    errorMessage = "중요 표시를 바꾸지 못했어요"
+                                                                } else if (activeBookmarkedOnly && !updated.isBookmarked) {
+                                                                    loadSessions(append = false)
+                                                                } else {
+                                                                    sessions = sessions.orEmpty().map {
+                                                                        if (it.sessionId == updated.sessionId) updated else it
+                                                                    }
+                                                                }
+                                                                busyBookmarkId = null
+                                                            }
+                                                        }
+                                                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                                                )
+                                                Text(
+                                                    text = formatSessionTime(item.startedAt),
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = SsudamColors.SagePrimary,
+                                                )
+                                            }
                                             Text(
                                                 text = "대화 ${item.turnCount}번",
                                                 fontSize = 12.sp,

@@ -208,11 +208,16 @@ class FamilyNoteOrderRequest(BaseModel):
     version: str
 
 
+class SessionUpdateRequest(BaseModel):
+    is_bookmarked: bool
+
+
 class MemoryFactUpdateRequest(BaseModel):
     content: str | None = None
     status: Literal["완료", "예정", "미확인"] | None = None
     event_at: str | None = None
     place: str | None = None
+    is_bookmarked: bool | None = None
 
 
 class RoutineCreateRequest(BaseModel):
@@ -492,6 +497,7 @@ def list_sessions(
     date_from: str | None = None,
     date_to: str | None = None,
     q: str | None = None,
+    bookmarked_only: bool = False,
 ):
     if limit < 1 or limit > 100 or offset < 0:
         raise HTTPException(status_code=422, detail="Invalid limit or offset.")
@@ -502,6 +508,7 @@ def list_sessions(
             date_from=date_from,
             date_to=date_to,
             q=q,
+            bookmarked_only=bookmarked_only,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
@@ -518,6 +525,14 @@ def get_session(session_id: str):
     if session is None:
         raise HTTPException(status_code=404, detail="Session not found.")
     return session
+
+
+@app.patch("/v1/sessions/{session_id}")
+def update_session(session_id: str, request: SessionUpdateRequest):
+    updated = storage.set_session_bookmarked(session_id, request.is_bookmarked)
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Session not found.")
+    return updated
 
 
 # Coalesce retries per session without holding a SQLite write lock during AI calls.
@@ -724,6 +739,7 @@ def list_memory_facts(
     date_from: str | None = None,
     date_to: str | None = None,
     q: str | None = None,
+    bookmarked_only: bool = False,
 ):
     if limit < 1 or limit > 100 or offset < 0:
         raise HTTPException(status_code=422, detail="Invalid limit or offset.")
@@ -735,6 +751,7 @@ def list_memory_facts(
             date_from=date_from,
             date_to=date_to,
             q=q,
+            bookmarked_only=bookmarked_only,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
@@ -764,12 +781,16 @@ def update_memory_fact(fact_id: str, request: MemoryFactUpdateRequest):
     next_place: str | None | object = storage._UNSET
     if "place" in request.model_fields_set:
         next_place = storage._normalize_optional_text(request.place)
+    next_bookmarked: bool | object = storage._UNSET
+    if "is_bookmarked" in request.model_fields_set and request.is_bookmarked is not None:
+        next_bookmarked = request.is_bookmarked
     fact = storage.update_memory_fact(
         fact_id,
         content=cleaned_content,
         status=request.status,
         event_at=next_event_at,
         place=next_place,
+        is_bookmarked=next_bookmarked,
     )
     if fact is None:
         raise HTTPException(status_code=404, detail="Memory fact not found.")

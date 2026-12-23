@@ -155,7 +155,8 @@ def init_db(db_path: Path | None = None) -> None:
                 ended_at TEXT,
                 completed_turn_no INTEGER,
                 summary TEXT NOT NULL DEFAULT '',
-                memory_excluded INTEGER NOT NULL DEFAULT 0
+                memory_excluded INTEGER NOT NULL DEFAULT 0,
+                is_bookmarked INTEGER NOT NULL DEFAULT 0
             )
             """
         )
@@ -163,9 +164,10 @@ def init_db(db_path: Path | None = None) -> None:
             row["name"]
             for row in conn.execute("PRAGMA table_info(sessions)").fetchall()
         }
-        if not {"memory_excluded", "completed_turn_no"} <= session_columns:
+        if not {"memory_excluded", "completed_turn_no", "is_bookmarked"} <= session_columns:
             # Multiple workers may start against the same older database.
-            conn.execute("BEGIN IMMEDIATE")
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
             session_columns = {row["name"] for row in conn.execute("PRAGMA table_info(sessions)")}
         if "memory_excluded" not in session_columns:
             conn.execute(
@@ -174,6 +176,10 @@ def init_db(db_path: Path | None = None) -> None:
         if "completed_turn_no" not in session_columns:
             # NULL on legacy sessions means an existing completion is final.
             conn.execute("ALTER TABLE sessions ADD COLUMN completed_turn_no INTEGER")
+        if "is_bookmarked" not in session_columns:
+            conn.execute(
+                "ALTER TABLE sessions ADD COLUMN is_bookmarked INTEGER NOT NULL DEFAULT 0"
+            )
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS turns (
@@ -271,6 +277,7 @@ def init_db(db_path: Path | None = None) -> None:
                 status TEXT NOT NULL DEFAULT '미확인',
                 event_at TEXT,
                 place TEXT,
+                is_bookmarked INTEGER NOT NULL DEFAULT 0,
                 updated_at TEXT NOT NULL,
                 UNIQUE(category, fact_key),
                 FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
@@ -281,10 +288,21 @@ def init_db(db_path: Path | None = None) -> None:
             row["name"]
             for row in conn.execute("PRAGMA table_info(memory_facts)").fetchall()
         }
+        if not {"event_at", "place", "is_bookmarked"} <= existing_columns:
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            existing_columns = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(memory_facts)").fetchall()
+            }
         if "event_at" not in existing_columns:
             conn.execute("ALTER TABLE memory_facts ADD COLUMN event_at TEXT")
         if "place" not in existing_columns:
             conn.execute("ALTER TABLE memory_facts ADD COLUMN place TEXT")
+        if "is_bookmarked" not in existing_columns:
+            conn.execute(
+                "ALTER TABLE memory_facts ADD COLUMN is_bookmarked INTEGER NOT NULL DEFAULT 0"
+            )
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS routines (
@@ -355,7 +373,7 @@ def get_session(
     init_db(db_path)
     with closing(_connect(db_path)) as conn:
         session = conn.execute(
-            "SELECT id, started_at, ended_at, summary, completed_turn_no FROM sessions WHERE id = ?",
+            "SELECT id, started_at, ended_at, summary, completed_turn_no, is_bookmarked FROM sessions WHERE id = ?",
             (session_id,),
         ).fetchone()
         if session is None:
@@ -374,9 +392,46 @@ def get_session(
         "started_at": session["started_at"],
         "ended_at": session["ended_at"],
         "summary": session["summary"],
+        "is_bookmarked": bool(session["is_bookmarked"]),
         "turns": [dict(row) for row in turn_rows],
         **({"completed_turn_no": session["completed_turn_no"]} if for_completion else {}),
     }
+
+
+def set_session_bookmarked(
+    session_id: str,
+    is_bookmarked: bool,
+    db_path: Path | None = None,
+) -> dict | None:
+    init_db(db_path)
+    with closing(_connect(db_path)) as conn, conn:
+        cursor = conn.execute(
+            "UPDATE sessions SET is_bookmarked = ? WHERE id = ?",
+            (int(bool(is_bookmarked)), session_id),
+        )
+        if cursor.rowcount == 0:
+            return None
+        row = conn.execute(
+            """
+            SELECT
+                s.id AS session_id,
+                s.started_at,
+                s.ended_at,
+                s.summary,
+                s.is_bookmarked,
+                COALESCE(SUM(CASE WHEN t.turn_no >= 1 THEN 1 ELSE 0 END), 0) AS turn_count
+            FROM sessions s
+            LEFT JOIN turns t ON t.session_id = s.id
+            WHERE s.id = ?
+            GROUP BY s.id
+            """,
+            (session_id,),
+        ).fetchone()
+    if row is None:
+        return None
+    item = dict(row)
+    item["is_bookmarked"] = bool(item["is_bookmarked"])
+    return item
 
 
 def query_sessions(
@@ -385,23 +440,27 @@ def query_sessions(
     date_from: str | None = None,
     date_to: str | None = None,
     q: str | None = None,
+    bookmarked_only: bool = False,
     db_path: Path | None = None,
 ) -> tuple[list[dict], int]:
     init_db(db_path)
     norm_from = normalize_iso_date(date_from)
     norm_to = normalize_iso_date(date_to)
     needle = (q or "").strip().casefold()
+    where_sql = "WHERE s.is_bookmarked = 1" if bookmarked_only else ""
     with closing(_connect(db_path)) as conn:
         rows = conn.execute(
-            """
+            f"""
             SELECT
                 s.id AS session_id,
                 s.started_at,
                 s.ended_at,
                 s.summary,
+                s.is_bookmarked,
                 COALESCE(SUM(CASE WHEN t.turn_no >= 1 THEN 1 ELSE 0 END), 0) AS turn_count
             FROM sessions s
             LEFT JOIN turns t ON t.session_id = s.id
+            {where_sql}
             GROUP BY s.id
             ORDER BY s.started_at DESC, s.id DESC
             """
@@ -409,6 +468,7 @@ def query_sessions(
     filtered: list[dict] = []
     for row in rows:
         item = dict(row)
+        item["is_bookmarked"] = bool(item["is_bookmarked"])
         if not _matches_date_range(_utc_iso_to_kst_date(item["started_at"]), norm_from, norm_to):
             continue
         if needle and needle not in (item["summary"] or "").casefold():
@@ -425,6 +485,7 @@ def list_sessions(
     date_from: str | None = None,
     date_to: str | None = None,
     q: str | None = None,
+    bookmarked_only: bool = False,
     db_path: Path | None = None,
 ) -> list[dict]:
     items, _ = query_sessions(
@@ -433,6 +494,7 @@ def list_sessions(
         date_from=date_from,
         date_to=date_to,
         q=q,
+        bookmarked_only=bookmarked_only,
         db_path=db_path,
     )
     return items
@@ -1150,6 +1212,7 @@ def query_memory_facts(
     date_from: str | None = None,
     date_to: str | None = None,
     q: str | None = None,
+    bookmarked_only: bool = False,
     db_path: Path | None = None,
     now: datetime | None = None,
 ) -> tuple[list[dict], int]:
@@ -1160,12 +1223,15 @@ def query_memory_facts(
     reference_now = now or datetime.now()
     today_str = reference_now.strftime("%Y-%m-%d")
     now_iso = reference_now.strftime("%Y-%m-%dT%H:%M")
-    where_clause = "WHERE category = ? " if category else ""
-    params: tuple = (
-        (today_str, now_iso, category)
-        if category
-        else (today_str, now_iso)
-    )
+    conditions: list[str] = []
+    where_params: list = []
+    if category:
+        conditions.append("category = ?")
+        where_params.append(category)
+    if bookmarked_only:
+        conditions.append("is_bookmarked = 1")
+    where_clause = f"WHERE {' AND '.join(conditions)} " if conditions else ""
+    params: tuple = (today_str, now_iso, *where_params)
     with closing(_connect(db_path)) as conn:
         rows = conn.execute(
             f"""
@@ -1179,6 +1245,7 @@ def query_memory_facts(
                     status,
                     event_at,
                     place,
+                    is_bookmarked,
                     updated_at,
                     CASE
                         WHEN status = '예정' AND event_at IS NOT NULL AND event_at != ''
@@ -1194,7 +1261,7 @@ def query_memory_facts(
                 FROM memory_facts
                 {where_clause}
             )
-            SELECT fact_id, session_id, category, fact_key, content, status, event_at, place, updated_at
+            SELECT fact_id, session_id, category, fact_key, content, status, event_at, place, is_bookmarked, updated_at
             FROM ranked
             ORDER BY
                 sort_rank ASC,
@@ -1208,6 +1275,7 @@ def query_memory_facts(
     filtered: list[dict] = []
     for row in rows:
         item = dict(row)
+        item["is_bookmarked"] = bool(item["is_bookmarked"])
         target_date = (
             item["event_at"][:10]
             if item.get("event_at")
@@ -1234,6 +1302,7 @@ def list_memory_facts(
     date_from: str | None = None,
     date_to: str | None = None,
     q: str | None = None,
+    bookmarked_only: bool = False,
     db_path: Path | None = None,
     now: datetime | None = None,
 ) -> list[dict]:
@@ -1244,6 +1313,7 @@ def list_memory_facts(
         date_from=date_from,
         date_to=date_to,
         q=q,
+        bookmarked_only=bookmarked_only,
         db_path=db_path,
         now=now,
     )
@@ -1255,13 +1325,17 @@ def get_memory_fact(fact_id: str, db_path: Path | None = None) -> dict | None:
     with closing(_connect(db_path)) as conn:
         row = conn.execute(
             """
-            SELECT id AS fact_id, session_id, category, fact_key, content, status, event_at, place, updated_at
+            SELECT id AS fact_id, session_id, category, fact_key, content, status, event_at, place, is_bookmarked, updated_at
             FROM memory_facts
             WHERE id = ?
             """,
             (fact_id,),
         ).fetchone()
-    return dict(row) if row is not None else None
+    if row is None:
+        return None
+    item = dict(row)
+    item["is_bookmarked"] = bool(item["is_bookmarked"])
+    return item
 
 
 def delete_memory_fact(fact_id: str, db_path: Path | None = None) -> bool:
@@ -1337,13 +1411,14 @@ def update_memory_fact(
     status: str | None = None,
     event_at: str | None | object = _UNSET,
     place: str | None | object = _UNSET,
+    is_bookmarked: bool | object = _UNSET,
     db_path: Path | None = None,
 ) -> dict | None:
     init_db(db_path)
     updated_at = datetime.now(timezone.utc).isoformat()
     with closing(_connect(db_path)) as conn, conn:
         existing = conn.execute(
-            "SELECT content, status, event_at, place FROM memory_facts WHERE id = ?",
+            "SELECT content, status, event_at, place, is_bookmarked FROM memory_facts WHERE id = ?",
             (fact_id,),
         ).fetchone()
         if existing is None:
@@ -1352,23 +1427,32 @@ def update_memory_fact(
         next_status = status if status is not None else existing["status"]
         next_event_at = existing["event_at"] if event_at is _UNSET else event_at
         next_place = existing["place"] if place is _UNSET else place
+        next_bookmarked = (
+            int(existing["is_bookmarked"])
+            if is_bookmarked is _UNSET
+            else int(bool(is_bookmarked))
+        )
         conn.execute(
             """
             UPDATE memory_facts
-            SET content = ?, status = ?, event_at = ?, place = ?, updated_at = ?
+            SET content = ?, status = ?, event_at = ?, place = ?, is_bookmarked = ?, updated_at = ?
             WHERE id = ?
             """,
-            (next_content, next_status, next_event_at, next_place, updated_at, fact_id),
+            (next_content, next_status, next_event_at, next_place, next_bookmarked, updated_at, fact_id),
         )
         row = conn.execute(
             """
-            SELECT id AS fact_id, session_id, category, fact_key, content, status, event_at, place, updated_at
+            SELECT id AS fact_id, session_id, category, fact_key, content, status, event_at, place, is_bookmarked, updated_at
             FROM memory_facts
             WHERE id = ?
             """,
             (fact_id,),
         ).fetchone()
-    return dict(row) if row is not None else None
+    if row is None:
+        return None
+    item = dict(row)
+    item["is_bookmarked"] = bool(item["is_bookmarked"])
+    return item
 
 
 def create_routine(
