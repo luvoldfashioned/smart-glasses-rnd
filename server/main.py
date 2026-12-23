@@ -202,6 +202,12 @@ class FamilyNoteResendRequest(BaseModel):
     expires_at: str | None = None
 
 
+class FamilyNoteOrderRequest(BaseModel):
+    ordered_ids: list[str]
+    greeting_note_id: str | None = None
+    version: str
+
+
 class MemoryFactUpdateRequest(BaseModel):
     content: str | None = None
     status: Literal["완료", "예정", "미확인"] | None = None
@@ -669,7 +675,22 @@ def list_family_notes(
         "notes": items,
         "total": total,
         "has_more": (offset + len(items)) < total,
+        "queue_version": storage.get_family_note_queue_version(),
     }
+
+
+@app.put("/v1/family-notes/order")
+def reorder_family_notes(request: FamilyNoteOrderRequest):
+    try:
+        return storage.reorder_family_notes(
+            ordered_ids=request.ordered_ids,
+            greeting_note_id=request.greeting_note_id,
+            version=request.version,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    except storage.QueueOrderConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
 
 
 @app.delete("/v1/family-notes/{note_id}")

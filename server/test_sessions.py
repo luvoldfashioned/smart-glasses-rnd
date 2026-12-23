@@ -3110,3 +3110,88 @@ def test_family_notes_status_filter_expired_delivered_and_resend(tmp_path, monke
     assert client.get("/v1/family-notes?status=unknown").status_code == 422
     assert client.get("/v1/family-notes?limit=0").status_code == 422
     assert client.get("/v1/family-notes?offset=-1").status_code == 422
+
+
+def test_reorder_family_notes_moves_21st_note_validates_atomically_and_detects_conflicts(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    client = TestClient(main.app)
+
+    ids = [
+        client.post("/v1/family-notes", json={"author": "가족", "content": f"메모 {i}"}).json()["note_id"]
+        for i in range(21)
+    ]
+    list_res = client.get("/v1/family-notes?status=pending&limit=25").json()
+    version = list_res["queue_version"]
+    assert [n["note_id"] for n in list_res["notes"]] == ids
+
+    # 21번째를 맨 위로 이동 (첫인사 지정은 자동 생성되지 않음)
+    moved_order = [ids[-1], *ids[:-1]]
+    ok = client.put(
+        "/v1/family-notes/order",
+        json={"ordered_ids": moved_order, "greeting_note_id": None, "version": version},
+    )
+    assert ok.status_code == 200
+    assert [n["note_id"] for n in ok.json()["notes"]] == moved_order
+    assert all(not n["deliver_on_greeting"] for n in ok.json()["notes"])
+    assert [n["note_id"] for n in storage.list_live_family_notes(limit=3)] == moved_order[:3]
+
+    new_version = ok.json()["queue_version"]
+    assert new_version != version
+
+    # 이전 버전으로 재요청 -> 409 Conflict
+    stale = client.put(
+        "/v1/family-notes/order",
+        json={"ordered_ids": ids, "greeting_note_id": None, "version": version},
+    )
+    assert stale.status_code == 409
+
+    # 누락/중복/외부 ID/첫 행 불일치 greeting_note_id -> 422
+    assert client.put(
+        "/v1/family-notes/order",
+        json={"ordered_ids": moved_order[:-1], "greeting_note_id": None, "version": new_version},
+    ).status_code == 422
+    assert client.put(
+        "/v1/family-notes/order",
+        json={"ordered_ids": [moved_order[0], *moved_order[:-1]], "greeting_note_id": None, "version": new_version},
+    ).status_code == 422
+    assert client.put(
+        "/v1/family-notes/order",
+        json={"ordered_ids": moved_order, "greeting_note_id": moved_order[1], "version": new_version},
+    ).status_code == 422
+
+    # 첫 행 첫인사 지정 -> 다시 내릴 때 greeting_note_id=None 으로 해제
+    set_greeting = client.put(
+        "/v1/family-notes/order",
+        json={"ordered_ids": moved_order, "greeting_note_id": moved_order[0], "version": new_version},
+    )
+    assert set_greeting.status_code == 200
+    assert set_greeting.json()["notes"][0]["deliver_on_greeting"] is True
+
+    demoted = [moved_order[1], moved_order[0], *moved_order[2:]]
+    cleared = client.put(
+        "/v1/family-notes/order",
+        json={"ordered_ids": demoted, "greeting_note_id": None, "version": set_greeting.json()["queue_version"]},
+    )
+    assert cleared.status_code == 200
+    assert [n["note_id"] for n in cleared.json()["notes"][:2]] == [moved_order[1], moved_order[0]]
+    assert all(not n["deliver_on_greeting"] for n in cleared.json()["notes"])
+
+
+def test_reorder_family_notes_conflicts_when_note_expires_during_edit(tmp_path):
+    db = tmp_path / "test.db"
+    t0 = datetime(2026, 12, 23, 0, 0, tzinfo=timezone.utc)
+    t_exp = datetime(2026, 12, 23, 1, 0, tzinfo=timezone.utc)
+    n1 = storage.create_family_note("곧 만료", expires_at=t_exp.isoformat(), db_path=db, now=t0)
+    n2 = storage.create_family_note("유효", db_path=db, now=t0)
+
+    old_version = storage.get_family_note_queue_version(db_path=db, now=t0)
+    with pytest.raises(storage.QueueOrderConflictError):
+        storage.reorder_family_notes(
+            [n2["note_id"], n1["note_id"]],
+            None,
+            old_version,
+            db_path=db,
+            now=t_exp,
+        )
