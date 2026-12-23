@@ -1,6 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import sqlite3
 import time
 
@@ -300,11 +300,11 @@ def test_complete_session_marks_only_injected_family_note_ids_when_more_than_thr
     token_res = client.post("/v1/live-tokens")
     assert token_res.status_code == 200
     injected_ids = token_res.json()["injected_note_ids"]
-    assert injected_ids == [n4["note_id"], n3["note_id"], n2["note_id"]]
+    assert injected_ids == [n1["note_id"], n2["note_id"], n3["note_id"]]
 
     instruction = captured["config"].live_connect_constraints.config.system_instruction
-    assert "가장 오래된 메모" not in instruction
-    assert "네 번째 최신 메모" in instruction
+    assert "가장 오래된 메모" in instruction
+    assert "네 번째 최신 메모" not in instruction
 
     sid = client.post("/v1/sessions").json()["session_id"]
     client.put(
@@ -323,7 +323,7 @@ def test_complete_session_marks_only_injected_family_note_ids_when_more_than_thr
     assert completed.status_code == 200
 
     pending = client.get("/v1/family-notes").json()["notes"]
-    assert [n["note_id"] for n in pending] == [n1["note_id"]]
+    assert [n["note_id"] for n in pending] == [n4["note_id"]]
     assert pending[0]["delivered_at"] is None
 
     sid2 = client.post("/v1/sessions").json()["session_id"]
@@ -337,7 +337,7 @@ def test_complete_session_marks_only_injected_family_note_ids_when_more_than_thr
     )
     assert completed2.status_code == 200
     still_pending = client.get("/v1/family-notes").json()["notes"]
-    assert [n["note_id"] for n in still_pending] == [n1["note_id"]]
+    assert [n["note_id"] for n in still_pending] == [n4["note_id"]]
 
 
 def test_complete_session_keeps_notes_pending_when_candidate_ids_omitted(tmp_path, monkeypatch):
@@ -1536,9 +1536,9 @@ def test_complete_session_marks_only_actually_spoken_injected_family_notes(tmp_p
     )
     assert completed.status_code == 200
     assert "절대 날짜" in prompts.SESSION_ANALYSIS_SYSTEM_PROMPT
-    assert "- N1: (아들) 물 자주 드세요" in captured["contents"]
+    assert "- N1: (아들) 저녁에 전화할게요" in captured["contents"]
     assert "- N2: (아들) 따뜻하게 입으세요" in captured["contents"]
-    assert "- N3: (아들) 저녁에 전화할게요" in captured["contents"]
+    assert "- N3: (아들) 물 자주 드세요" in captured["contents"]
     assert "택배 문 앞에 뒀어요" not in captured["contents"]
 
     pending = client.get("/v1/family-notes").json()["notes"]
@@ -2368,33 +2368,29 @@ def test_priority_family_note_selected_before_limit_and_oldest_first(tmp_path, m
     monkeypatch.setenv("GEMINI_API_KEY", "fake-test-key")
     client = TestClient(main.app)
 
+    n1 = client.post("/v1/family-notes", json={"author": "가족", "content": "일반 메모 1"}).json()
+    time.sleep(0.01)
+    n2 = client.post("/v1/family-notes", json={"author": "가족", "content": "일반 메모 2"}).json()
+    time.sleep(0.01)
+    n3 = client.post("/v1/family-notes", json={"author": "가족", "content": "일반 메모 3"}).json()
+    time.sleep(0.01)
     p1 = client.post(
         "/v1/family-notes",
-        json={"author": "딸", "content": "먼저 전할 첫 소식입니다.", "is_priority": True},
+        json={"author": "딸", "content": "먼저 전할 첫 소식입니다.", "deliver_on_greeting": True},
     ).json()
     time.sleep(0.01)
-    p2 = client.post(
+    conflict = client.post(
         "/v1/family-notes",
-        json={"author": "아들", "content": "먼저 전할 둘째 소식입니다.", "is_priority": True},
-    ).json()
-    time.sleep(0.01)
-    normals = []
-    for idx in range(4):
-        normals.append(
-            client.post(
-                "/v1/family-notes",
-                json={"author": "가족", "content": f"일반 메모 {idx}"},
-            ).json()
-        )
-        time.sleep(0.01)
+        json={"author": "아들", "content": "교체 확인 없는 둘째 소식", "is_priority": True},
+    )
+    assert conflict.status_code == 409
+    assert p1["deliver_on_greeting"] is True
+    assert n1["deliver_on_greeting"] is False
 
-    assert p1["is_priority"] is True
-    assert normals[0]["is_priority"] is False
-
-    # 보호자 목록은 최신순 유지
     caregiver_notes = client.get("/v1/family-notes?include_delivered=true").json()["notes"]
-    assert caregiver_notes[0]["note_id"] == normals[-1]["note_id"]
-    assert caregiver_notes[-1]["note_id"] == p1["note_id"]
+    assert [n["note_id"] for n in caregiver_notes] == [
+        p1["note_id"], n1["note_id"], n2["note_id"], n3["note_id"],
+    ]
 
     captured = {}
 
@@ -2416,19 +2412,33 @@ def test_priority_family_note_selected_before_limit_and_oldest_first(tmp_path, m
     monkeypatch.setattr(main.genai, "Client", FakeClient)
     monkeypatch.setattr(main, "_get_current_weather_summary", lambda *args, **kwargs: None)
 
-    # Live 선택은 LIMIT 3 전에 우선 메모(오래된 순 p1 -> p2) + 최신 일반 1건 선택
     res = client.post("/v1/live-tokens")
     assert res.status_code == 200
-    injected_ids = res.json()["injected_note_ids"]
-    assert injected_ids == [p1["note_id"], p2["note_id"], normals[-1]["note_id"]]
+    assert res.json()["injected_note_ids"] == [p1["note_id"], n1["note_id"], n2["note_id"]]
 
     instruction = captured["config"].live_connect_constraints.config.system_instruction
     assert "[먼저 전할 가족 소식]" in instruction
     lead_section, rest_section = instruction.split("[가족이 남긴 메모]", 1)
     assert "(따님) 먼저 전할 첫 소식입니다." in lead_section
-    assert "먼저 전할 둘째 소식입니다." not in lead_section
-    assert "(아드님) 먼저 전할 둘째 소식입니다." in rest_section
-    assert f"(가족) 일반 메모 {len(normals) - 1}" in rest_section
+    assert "(가족) 일반 메모 1" in rest_section
+    assert "(가족) 일반 메모 2" in rest_section
+    assert "일반 메모 3" not in instruction
+
+    p2 = client.post(
+        "/v1/family-notes",
+        json={
+            "author": "아들",
+            "content": "새 첫인사 소식입니다.",
+            "deliver_on_greeting": True,
+            "replace_greeting": True,
+            "expected_greeting_id": p1["note_id"],
+        },
+    ).json()
+    notes_after_replace = client.get("/v1/family-notes").json()["notes"]
+    assert notes_after_replace[0]["note_id"] == p2["note_id"]
+    assert notes_after_replace[0]["deliver_on_greeting"] is True
+    assert notes_after_replace[1]["note_id"] == p1["note_id"]
+    assert notes_after_replace[1]["deliver_on_greeting"] is False
 
 
 def test_priority_note_stays_pending_on_no_response_partial_delivery_and_resend(
@@ -2439,15 +2449,14 @@ def test_priority_note_stays_pending_on_no_response_partial_delivery_and_resend(
 
     p1 = client.post(
         "/v1/family-notes",
-        json={"author": "딸", "content": "약 챙겨 드세요.", "is_priority": True},
+        json={"author": "딸", "content": "약 챙겨 드세요.", "deliver_on_greeting": True},
     ).json()
     time.sleep(0.01)
-    p2 = client.post(
+    n2 = client.post(
         "/v1/family-notes",
-        json={"author": "아들", "content": "주말에 들를게요.", "is_priority": True},
+        json={"author": "아들", "content": "주말에 들를게요."},
     ).json()
 
-    # 1. 첫인사 직후 무응답 종료(turn_no=0만 존재) -> 둘 다 미전달 대기 유지
     s_no_reply = client.post("/v1/sessions").json()["session_id"]
     storage.upsert_turn(s_no_reply, 0, "", "안녕하세요 어르신, 따님께서 약 챙겨 드시라고 하셨어요.")
     monkeypatch.setattr(
@@ -2457,27 +2466,30 @@ def test_priority_note_stays_pending_on_no_response_partial_delivery_and_resend(
     )
     client.post(
         f"/v1/sessions/{s_no_reply}/complete",
-        json={"delivered_note_ids": [p1["note_id"], p2["note_id"]]},
+        json={"delivered_note_ids": [p1["note_id"], n2["note_id"]]},
     )
     pending_after_no_reply = [n["note_id"] for n in storage.list_family_notes(include_delivered=False)]
-    assert set(pending_after_no_reply) == {p1["note_id"], p2["note_id"]}
+    assert set(pending_after_no_reply) == {p1["note_id"], n2["note_id"]}
 
-    # 2. 정상 1턴 응답 + 말벗이 p1만 언급 -> p1만 전달 완료, p2는 대기 유지
     s_one = client.post("/v1/sessions").json()["session_id"]
     storage.upsert_turn(s_one, 0, "", "안녕하세요 어르신, 따님께서 약 챙겨 드시라고 하셨어요.")
     storage.upsert_turn(s_one, 1, "고마워, 챙겨 먹을게.", "네 어르신.")
     client.post(
         f"/v1/sessions/{s_one}/complete",
-        json={"delivered_note_ids": [p1["note_id"], p2["note_id"]]},
+        json={"delivered_note_ids": [p1["note_id"], n2["note_id"]]},
     )
-    pending_after_one = [n["note_id"] for n in storage.list_family_notes(include_delivered=False)]
-    assert pending_after_one == [p2["note_id"]]
+    pending_after_one = storage.list_family_notes(include_delivered=False)
+    assert [n["note_id"] for n in pending_after_one] == [n2["note_id"]]
+    assert pending_after_one[0]["deliver_on_greeting"] is False
 
-    # 3. 재전달 시 is_priority=True 유지 + delivered_at=None 복귀
     resent = client.post(f"/v1/family-notes/{p1['note_id']}/resend")
     assert resent.status_code == 200
-    assert resent.json()["is_priority"] is True
+    assert resent.json()["deliver_on_greeting"] is False
+    assert resent.json()["is_priority"] is False
     assert resent.json()["delivered_at"] is None
+    assert [n["note_id"] for n in storage.list_family_notes(include_delivered=False)] == [
+        n2["note_id"], p1["note_id"],
+    ]
 
 
 def test_analyze_turns_maps_short_family_note_alias_back_to_uuid(tmp_path, monkeypatch):
@@ -2831,3 +2843,208 @@ def test_independent_writers_commit_only_one_result(tmp_path):
     saved = storage.list_memory_facts(db_path=db)
     assert [f["content"] for f in saved] == [results[0]["summary"]]
     assert results[0]["summary"] == results[1]["summary"]
+
+
+def test_option_c_migration_promotes_oldest_active_priority_only_once(tmp_path):
+    db = tmp_path / "option_c_legacy.db"
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            """
+            CREATE TABLE family_notes (
+                id TEXT PRIMARY KEY,
+                author TEXT NOT NULL DEFAULT '가족',
+                content TEXT NOT NULL,
+                is_priority INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                delivered_at TEXT
+            )
+            """
+        )
+        conn.executemany(
+            "INSERT INTO family_notes (id, author, content, is_priority, created_at, delivered_at) VALUES (?, ?, ?, ?, ?, ?)",
+            [
+                ("done-p", "딸", "이미 완료된 우선 메모", 1, "2026-12-19T01:00:00+00:00", "2026-12-19T02:00:00+00:00"),
+                ("n1", "가족", "일반 1", 0, "2026-12-20T01:00:00+00:00", None),
+                ("p1", "딸", "활성 우선 1", 1, "2026-12-20T02:00:00+00:00", None),
+                ("p2", "아들", "활성 우선 2", 1, "2026-12-20T03:00:00+00:00", None),
+            ],
+        )
+        conn.commit()
+
+    storage.init_db(db)
+    storage.init_db(db)
+
+    pending = storage.list_family_notes(include_delivered=False, db_path=db)
+    assert [n["note_id"] for n in pending] == ["p1", "n1", "p2"]
+    assert [n["deliver_on_greeting"] for n in pending] == [True, False, False]
+    assert all(n["expires_at"] is None for n in pending)
+
+    with sqlite3.connect(db) as conn:
+        flags = dict(conn.execute("SELECT id, is_priority FROM family_notes").fetchall())
+    assert flags == {"done-p": 1, "n1": 0, "p1": 1, "p2": 1}
+
+    db_none = tmp_path / "option_c_no_priority.db"
+    with sqlite3.connect(db_none) as conn:
+        conn.execute(
+            """
+            CREATE TABLE family_notes (
+                id TEXT PRIMARY KEY,
+                author TEXT NOT NULL DEFAULT '가족',
+                content TEXT NOT NULL,
+                is_priority INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                delivered_at TEXT
+            )
+            """
+        )
+        conn.execute(
+            "INSERT INTO family_notes VALUES ('a', '가족', '일반 A', 0, '2026-12-20T01:00:00+00:00', NULL)"
+        )
+        conn.commit()
+    storage.init_db(db_none)
+    notes_none = storage.list_family_notes(include_delivered=False, db_path=db_none)
+    assert len(notes_none) == 1 and notes_none[0]["deliver_on_greeting"] is False
+
+
+def test_option_c_expiry_boundaries_and_prompt_greeting_absence(tmp_path):
+    db = tmp_path / "expiry.db"
+    t0 = datetime(2026, 12, 23, 0, 0, tzinfo=timezone.utc)
+    t_exp = datetime(2026, 12, 23, 15, 0, tzinfo=timezone.utc)
+
+    n1 = storage.create_family_note(
+        "오늘까지만 유효한 소식",
+        author="딸",
+        deliver_on_greeting=True,
+        expires_at=t_exp.isoformat(),
+        db_path=db,
+        now=t0,
+    )
+    n2 = storage.create_family_note(
+        "기한 없는 소식",
+        author="아들",
+        db_path=db,
+        now=t0,
+    )
+
+    before = storage.list_live_family_notes(db_path=db, now=t_exp - timedelta(seconds=1))
+    assert [n["note_id"] for n in before] == [n1["note_id"], n2["note_id"]]
+
+    at_exp = storage.list_live_family_notes(db_path=db, now=t_exp)
+    assert [n["note_id"] for n in at_exp] == [n2["note_id"]]
+    assert at_exp[0]["deliver_on_greeting"] is False
+
+    inst_no_greeting = prompts.build_live_system_instruction(summaries=[], family_notes=at_exp)
+    assert "[먼저 전할 가족 소식]" not in inst_no_greeting
+    assert "[가족이 남긴 메모]" in inst_no_greeting
+
+    n3 = storage.create_family_note(
+        "새 첫인사 소식",
+        author="딸",
+        deliver_on_greeting=True,
+        db_path=db,
+        now=t_exp + timedelta(seconds=1),
+    )
+    assert n3["deliver_on_greeting"] is True
+
+    with pytest.raises(ValueError):
+        storage.create_family_note("지난 기한", expires_at=t0.isoformat(), db_path=db, now=t_exp)
+
+    with pytest.raises(ValueError):
+        storage.reset_family_note_delivery(n1["note_id"], db_path=db, now=t_exp)
+
+
+def test_upgrade_sessions_and_notes_together(tmp_path):
+    db = tmp_path / "legacy.db"
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.executescript("""
+            CREATE TABLE sessions (
+                id TEXT PRIMARY KEY, started_at TEXT NOT NULL, ended_at TEXT,
+                summary TEXT NOT NULL DEFAULT '', memory_excluded INTEGER NOT NULL DEFAULT 0
+            );
+            INSERT INTO sessions VALUES ('s', '2026-01-01', '2026-01-02', '기존 요약', 1);
+            CREATE TABLE family_notes (
+                id TEXT PRIMARY KEY, author TEXT NOT NULL, content TEXT NOT NULL,
+                is_priority INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, delivered_at TEXT
+            );
+            INSERT INTO family_notes VALUES ('a', '가족', '일반', 0, '2026-01-01', NULL);
+            INSERT INTO family_notes VALUES ('b', '가족', '우선', 1, '2026-01-02', NULL);
+        """)
+    storage.init_db(db)
+    storage.init_db(db)
+    assert storage.get_session("s", db)["summary"] == "기존 요약"
+    assert storage.list_active_memory_sessions(db_path=db) == []
+    notes = storage.list_live_family_notes(db_path=db)
+    assert [(n["note_id"], n["deliver_on_greeting"]) for n in notes] == [("b", True), ("a", False)]
+
+
+def test_greeting_confirmation_cannot_replace_another_note(tmp_path, monkeypatch):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    client = TestClient(main.app)
+    url = "/v1/family-notes"
+
+    def create(text, **options):
+        return client.post(url, json={"content": text, "deliver_on_greeting": True, **options})
+
+    first = create("A").json()["note_id"]
+    conflict = create("B")
+    assert conflict.status_code == 409
+    assert conflict.json()["detail"]["current_note_id"] == first
+    assert create("B", replace_greeting=True).status_code == 409
+    approved = {"replace_greeting": True, "expected_greeting_id": first}
+    third = create("C", **approved).json()["note_id"]
+    stale = create("B", **approved)
+    assert stale.status_code == 409
+    assert stale.json()["detail"] == {"current_note_id": third, "content": "C"}
+    assert [n["content"] for n in storage.list_live_family_notes()] == ["C", "A"]
+    assert client.delete(f"{url}/{third}").status_code == 200
+    assert create("B", **approved).status_code == 409
+    assert create("B").status_code == 201
+
+
+@pytest.mark.parametrize("delivered", [False, True])
+@pytest.mark.parametrize("new_deadline", [None, "2099-12-31T23:30:00+09:00"])
+def test_resend_expired_note_requires_explicit_deadline(tmp_path, monkeypatch, delivered, new_deadline):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    client = TestClient(main.app)
+    old = storage.create_family_note(
+        "다시 전할 소식", deliver_on_greeting=True, expires_at="2020-01-02T00:00:00+09:00",
+        now=datetime.fromisoformat("2020-01-01T12:00:00+09:00"),
+    )
+    if delivered:
+        storage.mark_family_notes_delivered([old["note_id"]])
+    newer = storage.create_family_note("다른 소식")
+    url = f"/v1/family-notes/{old['note_id']}/resend"
+    assert client.post(url).status_code == 422
+    assert client.post(url, json={"expires_at": old["expires_at"]}).status_code == 422
+    assert [n["note_id"] for n in storage.list_live_family_notes()] == [newer["note_id"]]
+    result = client.post(url, json={"expires_at": new_deadline})
+    assert result.status_code == 200
+    note = result.json()
+    assert note["expires_at"] == ("2099-12-31T14:30:00+00:00" if new_deadline else None)
+    assert note["status"] == "pending" and not note["deliver_on_greeting"]
+    assert [n["note_id"] for n in storage.list_live_family_notes()] == [
+        newer["note_id"], old["note_id"],
+    ]
+
+
+def test_two_confirmations_for_one_greeting_only_one_wins(tmp_path, monkeypatch):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    first = storage.create_family_note("A", deliver_on_greeting=True)
+    barrier = Barrier(2)
+
+    def replace(content):
+        client = TestClient(main.app)
+        barrier.wait(timeout=10)
+        return client.post("/v1/family-notes", json={
+            "content": content, "deliver_on_greeting": True, "replace_greeting": True,
+            "expected_greeting_id": first["note_id"],
+        })
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = sorted(pool.map(replace, ("B", "C")), key=lambda r: r.status_code)
+    assert [r.status_code for r in responses] == [201, 409]
+    winner = responses[0].json()["note_id"]
+    assert responses[1].json()["detail"]["current_note_id"] == winner
+    assert [(n["note_id"], n["deliver_on_greeting"]) for n in storage.list_live_family_notes()] == [
+        (winner, True), (first["note_id"], False),
+    ]

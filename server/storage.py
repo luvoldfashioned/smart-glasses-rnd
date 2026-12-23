@@ -192,6 +192,9 @@ def init_db(db_path: Path | None = None) -> None:
                 author TEXT NOT NULL DEFAULT '가족',
                 content TEXT NOT NULL,
                 is_priority INTEGER NOT NULL DEFAULT 0,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                deliver_on_greeting INTEGER NOT NULL DEFAULT 0,
+                expires_at TEXT,
                 created_at TEXT NOT NULL,
                 delivered_at TEXT
             )
@@ -201,10 +204,60 @@ def init_db(db_path: Path | None = None) -> None:
             row["name"]
             for row in conn.execute("PRAGMA table_info(family_notes)").fetchall()
         }
+        queue_columns = {"sort_order", "deliver_on_greeting", "expires_at"}
+        if not (queue_columns | {"is_priority"}) <= note_columns:
+            # The sessions migration may already own the write transaction.
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            note_columns = {row["name"] for row in conn.execute("PRAGMA table_info(family_notes)")}
+        # A concurrent worker may have migrated and reordered notes while we waited.
+        needs_option_c_migration = not queue_columns <= note_columns
         if "is_priority" not in note_columns:
             conn.execute(
                 "ALTER TABLE family_notes ADD COLUMN is_priority INTEGER NOT NULL DEFAULT 0"
             )
+        if "sort_order" not in note_columns:
+            conn.execute(
+                "ALTER TABLE family_notes ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0"
+            )
+        if "deliver_on_greeting" not in note_columns:
+            conn.execute(
+                "ALTER TABLE family_notes ADD COLUMN deliver_on_greeting INTEGER NOT NULL DEFAULT 0"
+            )
+        if "expires_at" not in note_columns:
+            conn.execute("ALTER TABLE family_notes ADD COLUMN expires_at TEXT")
+        if needs_option_c_migration:
+            promoted_row = conn.execute(
+                """
+                SELECT id
+                FROM family_notes
+                WHERE delivered_at IS NULL AND is_priority = 1
+                ORDER BY created_at ASC, id ASC
+                LIMIT 1
+                """
+            ).fetchone()
+            promoted_id = promoted_row["id"] if promoted_row is not None else None
+            if promoted_id is not None:
+                conn.execute(
+                    "UPDATE family_notes SET deliver_on_greeting = 1 WHERE id = ?",
+                    (promoted_id,),
+                )
+            all_rows = conn.execute(
+                """
+                SELECT id
+                FROM family_notes
+                ORDER BY
+                    CASE WHEN id = ? THEN 0 ELSE 1 END ASC,
+                    created_at ASC,
+                    id ASC
+                """,
+                (promoted_id,),
+            ).fetchall()
+            for order_idx, row in enumerate(all_rows, start=1):
+                conn.execute(
+                    "UPDATE family_notes SET sort_order = ? WHERE id = ?",
+                    (order_idx, row["id"]),
+                )
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS memory_facts (
@@ -523,14 +576,67 @@ def exclude_sessions_from_memory(session_ids: list[str], db_path: Path | None = 
     return cursor.rowcount
 
 
-def _row_to_family_note(row: sqlite3.Row) -> dict:
+class GreetingNoteConflictError(Exception):
+    def __init__(self, current: sqlite3.Row | None):
+        super().__init__("Greeting selection changed.")
+        self.current_note_id = current["id"] if current else None
+        self.content = current["content"] if current else None
+
+
+def normalize_expires_at(value: str | None) -> str | None:
+    cleaned = _normalize_optional_text(value)
+    if cleaned is None:
+        return None
+    if cleaned.endswith("Z"):
+        cleaned = f"{cleaned[:-1]}+00:00"
+    parsed = datetime.fromisoformat(cleaned)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=_KST)
+    return parsed.astimezone(timezone.utc).isoformat()
+
+
+def _family_note_status(
+    delivered_at: str | None,
+    expires_at: str | None,
+    now_iso: str,
+) -> str:
+    if delivered_at is not None:
+        return "delivered"
+    if expires_at is not None and expires_at <= now_iso:
+        return "expired"
+    return "pending"
+
+
+def _clear_expired_greeting_notes(conn: sqlite3.Connection, now_iso: str) -> None:
+    conn.execute(
+        """
+        UPDATE family_notes
+        SET deliver_on_greeting = 0
+        WHERE delivered_at IS NULL
+          AND deliver_on_greeting = 1
+          AND expires_at IS NOT NULL
+          AND expires_at <= ?
+        """,
+        (now_iso,),
+    )
+
+
+def _row_to_family_note(row: sqlite3.Row, now_iso: str | None = None) -> dict:
+    ref_iso = now_iso or datetime.now(timezone.utc).isoformat()
+    delivered_at = row["delivered_at"]
+    expires_at = row["expires_at"]
+    deliver_on_greeting = bool(row["deliver_on_greeting"])
     return {
         "note_id": row["note_id"],
         "author": row["author"],
         "content": row["content"],
-        "is_priority": bool(row["is_priority"]),
+        "sort_order": int(row["sort_order"]),
+        "deliver_on_greeting": deliver_on_greeting,
+        "expires_at": expires_at,
+        "status": _family_note_status(delivered_at, expires_at, ref_iso),
+        "is_priority": deliver_on_greeting,
         "created_at": row["created_at"],
-        "delivered_at": row["delivered_at"],
+        "delivered_at": delivered_at,
     }
 
 
@@ -538,22 +644,90 @@ def create_family_note(
     content: str,
     author: str = "가족",
     is_priority: bool = False,
+    deliver_on_greeting: bool | None = None,
+    expires_at: str | None = None,
+    replace_greeting: bool = False,
+    expected_greeting_id: str | None = None,
     db_path: Path | None = None,
+    now: datetime | None = None,
 ) -> dict:
     init_db(db_path)
+    norm_expires_at = normalize_expires_at(expires_at)
+    want_greeting = bool(is_priority) if deliver_on_greeting is None else bool(deliver_on_greeting)
     note_id = str(uuid4())
-    created_at = datetime.now(timezone.utc).isoformat()
-    priority_flag = 1 if is_priority else 0
     with closing(_connect(db_path)) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        now_iso = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
+        if norm_expires_at is not None and norm_expires_at <= now_iso:
+            raise ValueError("expires_at must be in the future.")
+        created_at = now_iso
+        _clear_expired_greeting_notes(conn, now_iso)
+        if want_greeting:
+            existing_greeting = conn.execute(
+                """
+                SELECT id, content
+                FROM family_notes
+                WHERE delivered_at IS NULL
+                  AND deliver_on_greeting = 1
+                  AND (expires_at IS NULL OR expires_at > ?)
+                LIMIT 1
+                """,
+                (now_iso,),
+            ).fetchone()
+            if existing_greeting is None and replace_greeting:
+                raise GreetingNoteConflictError(None)
+            if existing_greeting is not None:
+                if not replace_greeting or expected_greeting_id != existing_greeting["id"]:
+                    raise GreetingNoteConflictError(existing_greeting)
+                conn.execute(
+                    "UPDATE family_notes SET deliver_on_greeting = 0 WHERE id = ?",
+                    (existing_greeting["id"],),
+                )
+            min_row = conn.execute(
+                "SELECT MIN(sort_order) AS min_order FROM family_notes WHERE delivered_at IS NULL"
+            ).fetchone()
+            sort_order = (
+                int(min_row["min_order"]) - 1
+                if min_row is not None and min_row["min_order"] is not None
+                else 1
+            )
+        else:
+            max_row = conn.execute(
+                "SELECT MAX(sort_order) AS max_order FROM family_notes WHERE delivered_at IS NULL"
+            ).fetchone()
+            sort_order = (
+                int(max_row["max_order"]) + 1
+                if max_row is not None and max_row["max_order"] is not None
+                else 1
+            )
+        greeting_flag = 1 if want_greeting else 0
+        legacy_priority_flag = 1 if is_priority else 0
         conn.execute(
-            "INSERT INTO family_notes (id, author, content, is_priority, created_at) VALUES (?, ?, ?, ?, ?)",
-            (note_id, author, content, priority_flag, created_at),
+            """
+            INSERT INTO family_notes (
+                id, author, content, is_priority, sort_order, deliver_on_greeting, expires_at, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                note_id,
+                author,
+                content,
+                legacy_priority_flag,
+                sort_order,
+                greeting_flag,
+                norm_expires_at,
+                created_at,
+            ),
         )
     return {
         "note_id": note_id,
         "author": author,
         "content": content,
-        "is_priority": bool(priority_flag),
+        "sort_order": sort_order,
+        "deliver_on_greeting": bool(greeting_flag),
+        "expires_at": norm_expires_at,
+        "status": "pending",
+        "is_priority": bool(greeting_flag),
         "created_at": created_at,
         "delivered_at": None,
     }
@@ -562,49 +736,76 @@ def create_family_note(
 def list_family_notes(
     include_delivered: bool = False,
     limit: int = 20,
+    offset: int = 0,
     db_path: Path | None = None,
+    now: datetime | None = None,
 ) -> list[dict]:
     init_db(db_path)
-    where_clause = "" if include_delivered else "WHERE delivered_at IS NULL "
+    now_iso = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
+    where_clause = (
+        ""
+        if include_delivered
+        else "WHERE delivered_at IS NULL AND (expires_at IS NULL OR expires_at > ?) "
+    )
+    params: tuple = (now_iso, limit, offset) if not include_delivered else (now_iso, limit, offset)
     with closing(_connect(db_path)) as conn:
-        rows = conn.execute(
-            f"""
-            SELECT id AS note_id, author, content, is_priority, created_at, delivered_at
-            FROM family_notes
-            {where_clause}ORDER BY created_at DESC
-            LIMIT ?
-            """,
-            (limit,),
-        ).fetchall()
-    return [_row_to_family_note(row) for row in rows]
+        if include_delivered:
+            rows = conn.execute(
+                """
+                SELECT id AS note_id, author, content, sort_order, deliver_on_greeting, expires_at, created_at, delivered_at
+                FROM family_notes
+                ORDER BY
+                    CASE WHEN delivered_at IS NULL AND (expires_at IS NULL OR expires_at > ?) THEN 0 ELSE 1 END ASC,
+                    CASE WHEN delivered_at IS NULL AND (expires_at IS NULL OR expires_at > ?) THEN sort_order END ASC,
+                    CASE WHEN delivered_at IS NULL AND (expires_at IS NULL OR expires_at > ?) THEN created_at END ASC,
+                    created_at DESC,
+                    id ASC
+                LIMIT ? OFFSET ?
+                """,
+                (now_iso, now_iso, now_iso, limit, max(0, offset)),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                f"""
+                SELECT id AS note_id, author, content, sort_order, deliver_on_greeting, expires_at, created_at, delivered_at
+                FROM family_notes
+                {where_clause}ORDER BY sort_order ASC, created_at ASC, id ASC
+                LIMIT ? OFFSET ?
+                """,
+                (now_iso, limit, max(0, offset)),
+            ).fetchall()
+    return [_row_to_family_note(row, now_iso) for row in rows]
 
 
 def list_live_family_notes(
     limit: int = 3,
     db_path: Path | None = None,
+    now: datetime | None = None,
 ) -> list[dict]:
     init_db(db_path)
+    now_iso = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
     with closing(_connect(db_path)) as conn:
         rows = conn.execute(
             """
-            SELECT id AS note_id, author, content, is_priority, created_at, delivered_at
+            SELECT id AS note_id, author, content, sort_order, deliver_on_greeting, expires_at, created_at, delivered_at
             FROM family_notes
             WHERE delivered_at IS NULL
-            ORDER BY is_priority DESC,
-                     CASE WHEN is_priority = 1 THEN created_at END ASC,
-                     CASE WHEN is_priority = 0 THEN created_at END DESC
+              AND (expires_at IS NULL OR expires_at > ?)
+            ORDER BY sort_order ASC, created_at ASC, id ASC
             LIMIT ?
             """,
-            (limit,),
+            (now_iso, limit),
         ).fetchall()
-    return [_row_to_family_note(row) for row in rows]
+    return [_row_to_family_note(row, now_iso) for row in rows]
 
 
 def list_pending_family_notes_by_ids(
     note_ids: list[str],
     db_path: Path | None = None,
+    now: datetime | None = None,
 ) -> list[dict]:
     init_db(db_path)
+    now_iso = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
     cleaned_ids = list(
         dict.fromkeys(
             nid.strip() for nid in note_ids if isinstance(nid, str) and nid.strip()
@@ -616,16 +817,14 @@ def list_pending_family_notes_by_ids(
     with closing(_connect(db_path)) as conn:
         rows = conn.execute(
             f"""
-            SELECT id AS note_id, author, content, is_priority, created_at, delivered_at
+            SELECT id AS note_id, author, content, sort_order, deliver_on_greeting, expires_at, created_at, delivered_at
             FROM family_notes
             WHERE delivered_at IS NULL AND id IN ({placeholders})
-            ORDER BY is_priority DESC,
-                     CASE WHEN is_priority = 1 THEN created_at END ASC,
-                     CASE WHEN is_priority = 0 THEN created_at END DESC
+            ORDER BY sort_order ASC, created_at ASC, id ASC
             """,
             tuple(cleaned_ids),
         ).fetchall()
-    return [_row_to_family_note(row) for row in rows]
+    return [_row_to_family_note(row, now_iso) for row in rows]
 
 
 def delete_family_note(note_id: str, db_path: Path | None = None) -> bool:
@@ -942,20 +1141,53 @@ def delete_memory_fact(fact_id: str, db_path: Path | None = None) -> bool:
     return True
 
 
-def reset_family_note_delivery(note_id: str, db_path: Path | None = None) -> dict | None:
+def reset_family_note_delivery(
+    note_id: str,
+    expires_at: str | None | object = _UNSET,
+    db_path: Path | None = None,
+    now: datetime | None = None,
+) -> dict | None:
     init_db(db_path)
     with closing(_connect(db_path)) as conn, conn:
-        cursor = conn.execute(
-            "UPDATE family_notes SET delivered_at = NULL WHERE id = ?",
-            (note_id,),
-        )
-        if cursor.rowcount == 0:
-            return None
-        row = conn.execute(
-            "SELECT id AS note_id, author, content, is_priority, created_at, delivered_at FROM family_notes WHERE id = ?",
+        conn.execute("BEGIN IMMEDIATE")
+        now_iso = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
+        existing = conn.execute(
+            "SELECT id, expires_at FROM family_notes WHERE id = ?",
             (note_id,),
         ).fetchone()
-    return _row_to_family_note(row) if row is not None else None
+        if existing is None:
+            return None
+        next_expires_at = (
+            existing["expires_at"]
+            if expires_at is _UNSET
+            else normalize_expires_at(expires_at)
+        )
+        if next_expires_at is not None and next_expires_at <= now_iso:
+            raise ValueError("expires_at must be in the future.")
+        max_row = conn.execute(
+            "SELECT MAX(sort_order) AS max_order FROM family_notes WHERE delivered_at IS NULL"
+        ).fetchone()
+        next_order = (
+            int(max_row["max_order"]) + 1
+            if max_row is not None and max_row["max_order"] is not None
+            else 1
+        )
+        conn.execute(
+            """
+            UPDATE family_notes
+            SET delivered_at = NULL,
+                deliver_on_greeting = 0,
+                sort_order = ?,
+                expires_at = ?
+            WHERE id = ?
+            """,
+            (next_order, next_expires_at, note_id),
+        )
+        row = conn.execute(
+            "SELECT id AS note_id, author, content, sort_order, deliver_on_greeting, expires_at, created_at, delivered_at FROM family_notes WHERE id = ?",
+            (note_id,),
+        ).fetchone()
+    return _row_to_family_note(row, now_iso) if row is not None else None
 
 
 def update_memory_fact(

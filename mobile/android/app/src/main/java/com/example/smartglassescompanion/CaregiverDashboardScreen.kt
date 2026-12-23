@@ -1,5 +1,8 @@
 package com.example.smartglassescompanion
 
+import android.app.DatePickerDialog
+import android.app.TimePickerDialog
+import java.util.Calendar
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
@@ -245,6 +248,76 @@ internal fun CaregiverDashboardScreen(onClose: () -> Unit) {
     }
 }
 
+private fun pickDeadline(context: Context, onSelected: (NoteDeadline) -> Unit) {
+    val time = Calendar.getInstance(java.util.TimeZone.getTimeZone("Asia/Seoul"))
+    time.add(Calendar.HOUR_OF_DAY, 1)
+    DatePickerDialog(
+        context,
+        { _, year, month, day ->
+            TimePickerDialog(
+                context,
+                { _, hour, minute ->
+                    time.clear()
+                    time.set(year, month, day, hour, minute)
+                    if (time.timeInMillis <= System.currentTimeMillis()) {
+                        android.widget.Toast.makeText(
+                            context, "현재보다 늦은 시각을 선택해 주세요.", android.widget.Toast.LENGTH_SHORT,
+                        ).show()
+                    } else {
+                        onSelected(NoteDeadline(FamilyNoteExpiryOption.CUSTOM, time.timeInMillis))
+                    }
+                },
+                time.get(Calendar.HOUR_OF_DAY), time.get(Calendar.MINUTE), true,
+            ).apply { setTitle("전달 기한 (한국 시간)") }.show()
+        },
+        time.get(Calendar.YEAR), time.get(Calendar.MONTH), time.get(Calendar.DAY_OF_MONTH),
+    ).show()
+}
+
+@Composable
+private fun DeadlineSelector(selected: NoteDeadline?, onSelect: (NoteDeadline) -> Unit) {
+    val context = LocalContext.current
+    Column {
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            FamilyNoteExpiryOption.entries.forEach { option ->
+                val active = selected?.option == option
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = if (active) SsudamColors.SageTint else Color.Transparent,
+                    border = BorderStroke(1.dp, if (active) SsudamColors.SagePrimary else SsudamColors.CardBorder),
+                    modifier = Modifier.clip(RoundedCornerShape(50)).clickable {
+                        if (option == FamilyNoteExpiryOption.CUSTOM) pickDeadline(context, onSelect)
+                        else onSelect(NoteDeadline(option))
+                    },
+                ) {
+                    Text(
+                        text = option.label,
+                        fontSize = 13.sp,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                        color = if (active) SsudamColors.SagePrimary else SsudamColors.TextSecondary,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    )
+                }
+            }
+        }
+        if (selected?.option == FamilyNoteExpiryOption.CUSTOM) {
+            val label = selected.iso()?.take(16)?.replace('T', ' ')
+            Text("한국 시간 ${label}까지", fontSize = 13.sp, color = SsudamColors.TextSecondary)
+        }
+    }
+}
+
+private data class GreetingReplacement(
+    val author: String,
+    val content: String,
+    val expiresAt: String?,
+    val previous: CreateFamilyNoteResult.GreetingConflict,
+    val changed: Boolean,
+)
+
 @Composable
 private fun FamilyNotesTab(refreshTick: Int) {
     val scope = rememberCoroutineScope()
@@ -258,11 +331,14 @@ private fun FamilyNotesTab(refreshTick: Int) {
     var notes by remember { mutableStateOf<List<FamilyNoteItem>?>(null) }
     var selectedAuthor by remember { mutableStateOf(AUTHOR_PRESETS.first()) }
     var contentInput by remember { mutableStateOf("") }
-    var isPriority by remember { mutableStateOf(false) }
+    var deliverOnGreeting by remember { mutableStateOf(false) }
+    var selectedExpiry by remember { mutableStateOf(NoteDeadline()) }
+    var pendingReplaceNote by remember { mutableStateOf<GreetingReplacement?>(null) }
     var showDeliveryHelpDialog by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
     var isSubmitting by remember { mutableStateOf(false) }
     var busyNoteId by remember { mutableStateOf<String?>(null) }
+    var resendTarget by remember { mutableStateOf<FamilyNoteItem?>(null) }
     var confirmDeleteNote by remember { mutableStateOf<FamilyNoteItem?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
@@ -279,6 +355,38 @@ private fun FamilyNotesTab(refreshTick: Int) {
             isLoading = false
         }
     }
+
+    fun submitNote(
+        author: String, text: String, greeting: Boolean, expiry: String?,
+        previousId: String? = null,
+    ) {
+        if (isSubmitting) return
+        isSubmitting = true
+        errorMessage = null
+        scope.launch {
+            val result = createFamilyNote(author, text, greeting, expiry, previousId)
+            pendingReplaceNote = null
+            when (result) {
+                is CreateFamilyNoteResult.Success -> {
+                    contentInput = ""
+                    deliverOnGreeting = false
+                    selectedExpiry = NoteDeadline()
+                    loadNotes()
+                }
+                is CreateFamilyNoteResult.GreetingConflict -> {
+                    pendingReplaceNote = GreetingReplacement(
+                        author, text, expiry, result, changed = previousId != null,
+                    )
+                }
+                CreateFamilyNoteResult.GreetingRemoved ->
+                    errorMessage = "기존 첫인사 지정이 해제됐어요. 다시 등록해 주세요."
+                CreateFamilyNoteResult.Failed ->
+                    errorMessage = "등록하지 못했어요. 전달 기한과 연결 상태를 확인해 주세요."
+            }
+            isSubmitting = false
+        }
+    }
+
 
     LaunchedEffect(refreshTick) {
         loadNotes()
@@ -405,6 +513,7 @@ private fun FamilyNotesTab(refreshTick: Int) {
                         unfocusedTextColor = SsudamColors.TextPrimary,
                     ),
                 )
+                DeadlineSelector(selectedExpiry) { selectedExpiry = it }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -416,20 +525,20 @@ private fun FamilyNotesTab(refreshTick: Int) {
                     ) {
                         Surface(
                             shape = RoundedCornerShape(50),
-                            color = if (isPriority) Color(0xFFFBECE8) else SsudamColors.WallWarm,
+                            color = if (deliverOnGreeting) Color(0xFFFBECE8) else SsudamColors.WallWarm,
                             border = BorderStroke(
                                 1.dp,
-                                if (isPriority) SsudamColors.Terracotta.copy(alpha = 0.5f) else Color(0xFFE6E2D8),
+                                if (deliverOnGreeting) SsudamColors.Terracotta.copy(alpha = 0.5f) else Color(0xFFE6E2D8),
                             ),
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
-                                .clickable { isPriority = !isPriority },
+                                .clickable { deliverOnGreeting = !deliverOnGreeting },
                         ) {
                             Text(
-                                text = if (isPriority) "★ 먼저 전하기" else "☆ 먼저 전하기",
-                                fontSize = 13.sp,
-                                fontWeight = if (isPriority) FontWeight.Bold else FontWeight.Medium,
-                                color = if (isPriority) SsudamColors.Terracotta else SsudamColors.TextSecondary,
+                                text = if (deliverOnGreeting) "첫인사에 전하기" else "대화 중 자연스럽게",
+                                fontSize = 12.sp,
+                                fontWeight = if (deliverOnGreeting) FontWeight.Bold else FontWeight.Medium,
+                                color = if (deliverOnGreeting) SsudamColors.Terracotta else SsudamColors.TextSecondary,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                             )
                         }
@@ -452,19 +561,8 @@ private fun FamilyNotesTab(refreshTick: Int) {
                         onClick = {
                             val trimmed = contentInput.trim()
                             if (trimmed.isEmpty()) return@HistoryPillButton
-                            scope.launch {
-                                isSubmitting = true
-                                errorMessage = null
-                                val created = createFamilyNote(selectedAuthor, trimmed, isPriority)
-                                if (created == null) {
-                                    errorMessage = "메모를 등록하지 못했어요"
-                                } else {
-                                    contentInput = ""
-                                    isPriority = false
-                                    loadNotes()
-                                }
-                                isSubmitting = false
-                            }
+                            val expiresAtIso = selectedExpiry.iso()
+                            submitNote(selectedAuthor, trimmed, deliverOnGreeting, expiresAtIso)
                         },
                     )
                 }
@@ -546,7 +644,7 @@ private fun FamilyNotesTab(refreshTick: Int) {
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     items(notes.orEmpty(), key = { it.noteId }) { item ->
-                        val pending = item.deliveredAt == null
+                        val pending = item.status == "pending"
                         Surface(
                             modifier = Modifier
                                 .animateItem()
@@ -587,13 +685,13 @@ private fun FamilyNotesTab(refreshTick: Int) {
                                             fontWeight = FontWeight.Medium,
                                             color = SsudamColors.TextSecondary,
                                         )
-                                        if (item.isPriority) {
+                                        if (item.deliverOnGreeting && item.status == "pending") {
                                             Surface(
                                                 shape = RoundedCornerShape(50),
                                                 color = Color(0xFFFBECE8),
                                             ) {
                                                 Text(
-                                                    text = "★ 먼저 전하기",
+                                                    text = "첫인사",
                                                     fontSize = 11.sp,
                                                     fontWeight = FontWeight.Bold,
                                                     color = SsudamColors.Terracotta,
@@ -602,6 +700,7 @@ private fun FamilyNotesTab(refreshTick: Int) {
                                             }
                                         }
                                     }
+                                    val isExpired = item.status == "expired"
                                     Row(
                                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -611,14 +710,26 @@ private fun FamilyNotesTab(refreshTick: Int) {
                                                 .size(6.dp)
                                                 .clip(CircleShape)
                                                 .background(
-                                                    if (pending) SsudamColors.StatusPending else SsudamColors.StatusConnected
+                                                    when {
+                                                        isExpired -> SsudamColors.StatusDisconnected
+                                                        pending -> SsudamColors.StatusPending
+                                                        else -> SsudamColors.StatusConnected
+                                                    }
                                                 ),
                                         )
                                         Text(
-                                            text = if (pending) "전달 대기" else "전달 완료",
+                                            text = when {
+                                                isExpired -> "만료됨"
+                                                pending -> "전달 대기"
+                                                else -> "전달 완료"
+                                            },
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = if (pending) Color(0xFF9A6A10) else SsudamColors.SagePrimary,
+                                            color = when {
+                                                isExpired -> SsudamColors.TextSecondary
+                                                pending -> Color(0xFF9A6A10)
+                                                else -> SsudamColors.SagePrimary
+                                            },
                                         )
                                     }
                                 }
@@ -643,16 +754,7 @@ private fun FamilyNotesTab(refreshTick: Int) {
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(10.dp))
                                                 .clickable(enabled = busyNoteId == null) {
-                                                    scope.launch {
-                                                        busyNoteId = item.noteId
-                                                        errorMessage = null
-                                                        if (resendFamilyNote(item.noteId) == null) {
-                                                            errorMessage = "메모 재전달 설정에 실패했어요"
-                                                        } else {
-                                                            loadNotes()
-                                                        }
-                                                        busyNoteId = null
-                                                    }
+                                                    resendTarget = item
                                                 }
                                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                                         )
@@ -678,6 +780,95 @@ private fun FamilyNotesTab(refreshTick: Int) {
         }
     }
 
+    resendTarget?.let { target ->
+        var deadline by remember(target.noteId) { mutableStateOf<NoteDeadline?>(null) }
+        AlertDialog(
+            onDismissRequest = { resendTarget = null },
+            containerColor = SsudamColors.PaperBg,
+            title = { Text("다시 전할 기한을 선택해 주세요") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(target.content, maxLines = 3)
+                    Text("새 기한으로 대기 목록 맨 뒤에 추가해요. 첫인사로 지정되지는 않아요.")
+                    DeadlineSelector(deadline) { deadline = it }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = deadline != null && busyNoteId == null,
+                    onClick = {
+                        val expiry = (deadline ?: return@TextButton).iso()
+                        resendTarget = null
+                        busyNoteId = target.noteId
+                        errorMessage = null
+                        scope.launch {
+                            if (resendFamilyNote(target.noteId, expiry) == null) {
+                                errorMessage = "다시 전달하지 못했어요. 기한과 연결 상태를 확인해 주세요."
+                            } else {
+                                loadNotes()
+                            }
+                            busyNoteId = null
+                        }
+                    },
+                ) { Text("다시 전달") }
+            },
+            dismissButton = {
+                TextButton(onClick = { resendTarget = null }) { Text("취소") }
+            },
+        )
+    }
+
+    val replaceTarget = pendingReplaceNote
+    if (replaceTarget != null) {
+        AlertDialog(
+            onDismissRequest = { if (!isSubmitting) pendingReplaceNote = null },
+            containerColor = SsudamColors.PaperBg,
+            titleContentColor = SsudamColors.TextPrimary,
+            textContentColor = SsudamColors.TextSecondary,
+            title = {
+                Text(
+                    text = if (replaceTarget.changed) "첫인사 소식이 바뀌었어요" else "첫인사 소식을 바꿀까요?",
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Text(
+                    text = "현재 첫인사 소식\n“${replaceTarget.previous.content}”\n\n교체하면 이 소식은 대기 목록에 남고 새 소식이 첫인사로 지정돼요.",
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !isSubmitting,
+                    onClick = {
+                        submitNote(
+                            replaceTarget.author, replaceTarget.content, true,
+                            replaceTarget.expiresAt, replaceTarget.previous.currentId,
+                        )
+                    },
+                ) {
+                    Text(
+                        text = if (replaceTarget.changed) "새 소식으로 교체" else "교체하기",
+                        color = SsudamColors.Terracotta,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isSubmitting,
+                    onClick = { pendingReplaceNote = null },
+                ) {
+                    Text(
+                        text = "취소",
+                        color = SsudamColors.TextSecondary,
+                    )
+                }
+            },
+        )
+    }
+
     if (showDeliveryHelpDialog) {
         AlertDialog(
             onDismissRequest = { showDeliveryHelpDialog = false },
@@ -693,22 +884,17 @@ private fun FamilyNotesTab(refreshTick: Int) {
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "• ★ 먼저 전하기: 표시한 메모 중 가장 오래된 1건을 다음 대화 첫인사에서 먼저 전합니다. 여러 건이면 나머지는 다음 차례까지 대기합니다.",
+                        text = "• 위에 있는 소식부터 대화에 준비해요. 첫인사로 지정한 한 건 외에는 대화 흐름에 따라 순서가 바뀌거나 다음 대화로 미뤄질 수 있어요.",
                         fontSize = 14.sp,
                         lineHeight = 20.sp,
                     )
                     Text(
-                        text = "• 일반 메모: 대화가 이어질 때 자연스럽게 전해지며, 대화가 짧게 끝나면 다음 대화로 미뤄질 수 있습니다.",
+                        text = "• 기한이 지나면 새 대화에 넣지 않고 '만료됨'으로 남깁니다.",
                         fontSize = 14.sp,
                         lineHeight = 20.sp,
                     )
                     Text(
-                        text = "• 응답 없이 종료된 경우: 첫인사 직후 어르신 응답이 없으면 전달 완료로 처리하지 않고 대기 상태를 유지합니다.",
-                        fontSize = 14.sp,
-                        lineHeight = 20.sp,
-                    )
-                    Text(
-                        text = "• 전달 완료 기준: 말벗이 대화 중 내용을 언급한 기록 기준이며, 실제 청취까지 보장하지는 않습니다. 필요하면 '다시 전달'을 눌러 주세요.",
+                        text = "• 첫인사 직후 응답이 없거나 자막이 비어 있으면 전달 완료로 처리하지 않고 기한 내 대기 상태를 유지합니다.",
                         fontSize = 14.sp,
                         lineHeight = 20.sp,
                     )
