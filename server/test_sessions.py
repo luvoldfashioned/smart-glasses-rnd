@@ -1,11 +1,14 @@
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime
 import sqlite3
 import time
 
-from fastapi.testclient import TestClient
-
+from threading import Barrier, Event
 from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
 
 import main
 import prompts
@@ -722,10 +725,10 @@ def test_opening_greeting_turn_zero_saved_without_inflating_turn_count_or_delive
         "_analyze_turns",
         lambda *args, **kwargs: ("안부 전달", [], [], [note["note_id"]], False),
     )
-    client.post(
+    assert client.post(
         f"/v1/sessions/{session_id}/complete",
         json={"delivered_note_ids": [note["note_id"]]},
-    )
+    ).status_code == 200
     pending_notes = client.get("/v1/family-notes").json()["notes"]
     assert [n["note_id"] for n in pending_notes] == [note["note_id"]]
 
@@ -733,10 +736,10 @@ def test_opening_greeting_turn_zero_saved_without_inflating_turn_count_or_delive
         f"/v1/sessions/{session_id}/turns/1",
         json={"user_text": "응 고마워", "assistant_text": "네, 좋은 시간 보내세요."},
     )
-    client.post(
+    assert client.post(
         f"/v1/sessions/{session_id}/complete",
         json={"delivered_note_ids": [note["note_id"]]},
-    )
+    ).status_code == 200
     assert client.get("/v1/sessions").json()["sessions"][0]["turn_count"] == 1
     assert [t["turn_no"] for t in client.get(f"/v1/sessions/{session_id}").json()["turns"]] == [0, 1]
     assert client.get("/v1/family-notes").json()["notes"] == []
@@ -864,7 +867,7 @@ def test_init_db_migrates_legacy_memory_facts_table(tmp_path):
         cols = {row[1] for row in conn.execute("PRAGMA table_info(memory_facts)").fetchall()}
         session_cols = {row[1] for row in conn.execute("PRAGMA table_info(sessions)").fetchall()}
     assert {"event_at", "place"}.issubset(cols)
-    assert "memory_excluded" in session_cols
+    assert {"memory_excluded", "completed_turn_no"} <= session_cols
 
     session = storage.create_session(db_path=db_file)
     saved = storage.upsert_memory_facts(
@@ -2691,66 +2694,140 @@ def test_sessions_query_uses_kst_date_search_and_pagination(tmp_path, monkeypatc
     assert client.get("/v1/sessions?date_to=bad-date").status_code == 422
 
 
-def test_complete_session_blocks_all_unverified_family_note_delivery_paths(
-    tmp_path, monkeypatch
-):
+@pytest.fixture
+def note_session(tmp_path, monkeypatch):
     monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
-    client = TestClient(main.app)
+    client = TestClient(main.app, raise_server_exceptions=False)
+    ids = [storage.create_family_note(text)["note_id"] for text in (
+        "저녁에 전화드릴게요.", "주말에 들를게요.", "약 챙겨 드세요.",
+    )]
+    url = "/v1/sessions/" + storage.create_session()["session_id"]
+    return client, url, ids
 
-    n1 = client.post("/v1/family-notes", json={"author": "딸", "content": "저녁에 전화드릴게요."}).json()
-    n2 = client.post("/v1/family-notes", json={"author": "아들", "content": "주말에 들를게요."}).json()
-    n3 = client.post("/v1/family-notes", json={"author": "보호자", "content": "약 챙겨 드세요."}).json()
-    all_ids = {n1["note_id"], n2["note_id"], n3["note_id"]}
 
-    def pending_ids() -> set[str]:
-        return {n["note_id"] for n in client.get("/v1/family-notes").json()["notes"]}
+@pytest.mark.parametrize(
+    "case, user_text, candidates, reported, expected",
+    [
+        ("omitted", "오늘 날씨 어때?", None, 0, None),
+        ("empty", "응", [], 0, None),
+        ("summary", "날씨 좋네", [0, 1], 0, None),
+        ("greeting", None, [0], 0, None),
+        ("blank", "   ", [0], 0, None),
+        ("outside", "고마워", [0], 2, None),
+        ("partial", "알았어", [0, 1], 0, 0),
+        ("analysis-failed", "네", [0], None, None),
+    ],
+)
+def test_note_delivery_evidence(
+    note_session, monkeypatch, case, user_text, candidates, reported, expected
+):
+    client, url, ids = note_session
+    weather = case in ("omitted", "summary")
+    if not weather:
+        greeting = "약 챙겨 드세요." if case == "outside" else "따님이 전화하신대요."
+        assert client.put(url + "/turns/0", json={
+            "user_text": "", "assistant_text": greeting,
+        }).status_code == 200
+    if user_text is not None:
+        assert client.put(url + "/turns/1", json={
+            "user_text": user_text, "assistant_text": "맑아요." if weather else "네.",
+        }).status_code == 200
+    result = None if reported is None else [ids[reported]]
+    monkeypatch.setattr(main, "_analyze_turns", lambda *a, **kw: ("요약", [], [], result, False))
+    body = None if candidates is None else {"delivered_note_ids": [ids[i] for i in candidates]}
+    if case == "summary":
+        body["summary"] = "수동 요약"
+    assert client.post(url + "/complete", json=body).status_code == 200
+    pending = {note["note_id"] for note in storage.list_family_notes()}
+    assert pending == set(ids) - ({ids[expected]} if expected is not None else set())
 
-    # 1. 날씨 대화 + delivered_note_ids 생략 -> 전달 0건
-    s1 = client.post("/v1/sessions").json()["session_id"]
-    client.put(f"/v1/sessions/{s1}/turns/1", json={"user_text": "오늘 날씨 어때?", "assistant_text": "맑아요."})
-    monkeypatch.setattr(main, "_analyze_turns", lambda *a, **kw: ("날씨 대화.", [], [], [n1["note_id"]], False))
-    client.post(f"/v1/sessions/{s1}/complete")
-    assert pending_ids() == all_ids
 
-    # 2. 빈 delivered_note_ids 목록 -> 전달 0건
-    s2 = client.post("/v1/sessions").json()["session_id"]
-    client.put(f"/v1/sessions/{s2}/turns/1", json={"user_text": "응", "assistant_text": "따님이 전화하신대요."})
-    client.post(f"/v1/sessions/{s2}/complete", json={"delivered_note_ids": []})
-    assert pending_ids() == all_ids
+def test_complete_retry_keeps_resend_pending(note_session, monkeypatch):
+    client, url, ids = note_session
+    # 참여 여부만 검사한다. 안내 뒤의 응답이나 청취를 증명하지 않는다.
+    assert client.put(url + "/turns/1", json={
+        "user_text": "오늘 날씨 어때?", "assistant_text": "맑아요. 따님이 전화하신대요.",
+    }).status_code == 200
+    monkeypatch.setattr(main, "_analyze_turns", lambda *a, **kw: ("요약", [], [], ids[:1], False))
+    body = {"delivered_note_ids": ids[:1]}
+    first = client.post(url + "/complete", json=body)
+    assert first.status_code == 200
+    assert ids[0] not in {n["note_id"] for n in storage.list_family_notes()}
+    assert client.post(f"/v1/family-notes/{ids[0]}/resend").status_code == 200
+    monkeypatch.setattr(main, "_analyze_turns", lambda *a, **kw: pytest.fail("재분석"))
+    retry = client.post(url + "/complete", json=body)
+    assert retry.status_code == 200
+    assert retry.json() == first.json()
+    assert ids[0] in {n["note_id"] for n in storage.list_family_notes()}
 
-    # 3. 직접 summary + 미언급 ID -> 분석 생략이므로 전달 0건
-    s3 = client.post("/v1/sessions").json()["session_id"]
-    client.put(f"/v1/sessions/{s3}/turns/1", json={"user_text": "날씨 좋네", "assistant_text": "그러게요."})
-    client.post(
-        f"/v1/sessions/{s3}/complete",
-        json={"summary": "수동 요약", "delivered_note_ids": [n1["note_id"], n2["note_id"]]},
-    )
-    assert pending_ids() == all_ids
 
-    # 4. 첫인사(0턴)만 존재 -> 전달 0건
-    s4 = client.post("/v1/sessions").json()["session_id"]
-    client.put(f"/v1/sessions/{s4}/turns/0", json={"user_text": "", "assistant_text": "따님이 전화하신대요."})
-    client.post(f"/v1/sessions/{s4}/complete", json={"delivered_note_ids": [n1["note_id"]]})
-    assert pending_ids() == all_ids
+def test_complete_rolls_back_and_retries(note_session, monkeypatch):
+    client, url, ids = note_session
+    sid = url.split("/")[-1]
+    storage.upsert_turn(sid, 1, "산책했어", "따님이 전화하신대요.")
+    routine = storage.create_routine("산책")["routine_id"]
+    monkeypatch.setattr(storage, "list_today_pending_routines", lambda day: [{"routine_id": routine}])
+    fact = {"category": "meal", "fact_key": "lunch", "content": "국수"}
+    analysis = ("요약", [fact], [routine], ids[:1], True)
+    monkeypatch.setattr(main, "_analyze_turns", lambda *a, **kw: analysis)
+    body = {"delivered_note_ids": ids[:1]}
+    with closing(sqlite3.connect(storage.get_db_path())) as conn:
+        conn.execute("""CREATE TRIGGER fail_delivery BEFORE UPDATE ON family_notes
+                        BEGIN SELECT RAISE(ABORT, 'test'); END""")
+        assert client.post(url + "/complete", json=body).status_code == 500
+        assert storage.get_session(sid)["ended_at"] is None
+        assert storage.list_memory_facts() == []
+        assert conn.execute("SELECT memory_excluded FROM sessions").fetchone() == (0,)
+        assert conn.execute("SELECT last_completed_date FROM routines").fetchone() == (None,)
+        conn.execute("DROP TRIGGER fail_delivery")
+    retry = client.post(url + "/complete", json=body)
+    assert retry.status_code == 200
+    assert retry.json()["completed_routine_ids"] == [routine]
+    assert len(storage.list_memory_facts()) == 1
+    assert len(storage.list_family_notes()) == 2
 
-    # 5. 1턴이 있지만 사용자 자막이 비어 있음(말벗만 존재) -> 보수적 대기(전달 0건)
-    s5 = client.post("/v1/sessions").json()["session_id"]
-    client.put(f"/v1/sessions/{s5}/turns/0", json={"user_text": "", "assistant_text": "따님이 전화하신대요."})
-    client.put(f"/v1/sessions/{s5}/turns/1", json={"user_text": "   ", "assistant_text": "잘 들리셨나요?"})
-    client.post(f"/v1/sessions/{s5}/complete", json={"delivered_note_ids": [n1["note_id"]]})
-    assert pending_ids() == all_ids
 
-    # 6. 분석 모델이 후보(n1) 밖 ID(n3)만 반환 -> 전달 0건
-    s6 = client.post("/v1/sessions").json()["session_id"]
-    client.put(f"/v1/sessions/{s6}/turns/1", json={"user_text": "고마워", "assistant_text": "약 챙겨 드세요."})
-    monkeypatch.setattr(main, "_analyze_turns", lambda *a, **kw: ("안부 대화.", [], [], [n3["note_id"]], False))
-    client.post(f"/v1/sessions/{s6}/complete", json={"delivered_note_ids": [n1["note_id"]]})
-    assert pending_ids() == all_ids
+def test_concurrent_completion_writes_once(note_session, monkeypatch):
+    client, url, ids = note_session
+    storage.upsert_turn(url.split("/")[-1], 1, "네", "따님이 전화하신대요.")
+    started, release = Event(), Event()
+    calls = []
 
-    # 7. 후보 2건(n1, n2) 중 n1만 언급 + 사용자 응답 존재 -> n1만 전달 완료, n2·n3 대기
-    s7 = client.post("/v1/sessions").json()["session_id"]
-    client.put(f"/v1/sessions/{s7}/turns/0", json={"user_text": "", "assistant_text": "따님이 전화하신대요."})
-    client.put(f"/v1/sessions/{s7}/turns/1", json={"user_text": "알았어", "assistant_text": "네 어르신."})
-    monkeypatch.setattr(main, "_analyze_turns", lambda *a, **kw: ("전화 소식 전달.", [], [], [n1["note_id"]], False))
-    client.post(f"/v1/sessions/{s7}/complete", json={"delivered_note_ids": [n1["note_id"], n2["note_id"]]})
-    assert pending_ids() == {n2["note_id"], n3["note_id"]}
+    def analyze(*args, **kwargs):
+        calls.append(1)
+        started.set()
+        assert release.wait(10)
+        return "요약", [], [], ids[:1], False
+
+    monkeypatch.setattr(main, "_analyze_turns", analyze)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        def complete():
+            return client.post(url + "/complete", json={"delivered_note_ids": ids[:1]})
+
+        first = pool.submit(complete)
+        assert started.wait(10)
+        second = pool.submit(complete)
+        release.set()
+        responses = [first.result(), second.result()]
+    assert all(response.status_code == 200 for response in responses)
+    assert responses[0].json() == responses[1].json()
+    assert len(calls) == 1
+
+
+def test_independent_writers_commit_only_one_result(tmp_path):
+    db = tmp_path / "shared.db"
+    sid = storage.create_session(db)["session_id"]
+    barrier = Barrier(2)
+
+    def save(key):
+        fact = {"category": "meal", "fact_key": key, "content": key}
+        barrier.wait(timeout=10)
+        return storage.complete_session(sid, key, db, turn_no=1, facts=[fact])
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(save, ("국수", "만두")))
+    assert sorted(len(r["facts"]) for r in results) == [0, 1]
+    assert results[0]["ended_at"] == results[1]["ended_at"]
+    saved = storage.list_memory_facts(db_path=db)
+    assert [f["content"] for f in saved] == [results[0]["summary"]]
+    assert results[0]["summary"] == results[1]["summary"]

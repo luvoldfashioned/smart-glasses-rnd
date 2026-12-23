@@ -1,4 +1,4 @@
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta, timezone
 import os
 from pathlib import Path
@@ -151,6 +151,7 @@ def init_db(db_path: Path | None = None) -> None:
                 id TEXT PRIMARY KEY,
                 started_at TEXT NOT NULL,
                 ended_at TEXT,
+                completed_turn_no INTEGER,
                 summary TEXT NOT NULL DEFAULT '',
                 memory_excluded INTEGER NOT NULL DEFAULT 0
             )
@@ -160,10 +161,17 @@ def init_db(db_path: Path | None = None) -> None:
             row["name"]
             for row in conn.execute("PRAGMA table_info(sessions)").fetchall()
         }
+        if not {"memory_excluded", "completed_turn_no"} <= session_columns:
+            # Multiple workers may start against the same older database.
+            conn.execute("BEGIN IMMEDIATE")
+            session_columns = {row["name"] for row in conn.execute("PRAGMA table_info(sessions)")}
         if "memory_excluded" not in session_columns:
             conn.execute(
                 "ALTER TABLE sessions ADD COLUMN memory_excluded INTEGER NOT NULL DEFAULT 0"
             )
+        if "completed_turn_no" not in session_columns:
+            # NULL on legacy sessions means an existing completion is final.
+            conn.execute("ALTER TABLE sessions ADD COLUMN completed_turn_no INTEGER")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS turns (
@@ -286,11 +294,13 @@ def upsert_turn(
     return dict(row)
 
 
-def get_session(session_id: str, db_path: Path | None = None) -> dict | None:
+def get_session(
+    session_id: str, db_path: Path | None = None, *, for_completion: bool = False
+) -> dict | None:
     init_db(db_path)
     with closing(_connect(db_path)) as conn:
         session = conn.execute(
-            "SELECT id, started_at, ended_at, summary FROM sessions WHERE id = ?",
+            "SELECT id, started_at, ended_at, summary, completed_turn_no FROM sessions WHERE id = ?",
             (session_id,),
         ).fetchone()
         if session is None:
@@ -310,6 +320,7 @@ def get_session(session_id: str, db_path: Path | None = None) -> dict | None:
         "ended_at": session["ended_at"],
         "summary": session["summary"],
         "turns": [dict(row) for row in turn_rows],
+        **({"completed_turn_no": session["completed_turn_no"]} if for_completion else {}),
     }
 
 
@@ -372,17 +383,51 @@ def list_sessions(
     return items
 
 
-def complete_session(session_id: str, summary: str, db_path: Path | None = None) -> dict | None:
+@contextmanager
+def _write_connection(db_path: Path | None, transaction: sqlite3.Connection | None):
+    if transaction is not None:
+        yield transaction  # Only the outer transaction may commit or roll back.
+        return
     init_db(db_path)
-    ended_at = datetime.now(timezone.utc).isoformat()
     with closing(_connect(db_path)) as conn, conn:
+        yield conn
+
+
+def complete_session(
+    session_id: str, summary: str, db_path: Path | None = None, *,
+    turn_no: int | None = None, exclude_memory: bool = False,
+    facts: list[dict] | None = None, routine_ids: list[str] | None = None,
+    routine_date: str | None = None, note_ids: list[str] | None = None,
+) -> dict | None:
+    """Commit all effects once. Only a late first user turn can extend a greeting."""
+    with _write_connection(db_path, None) as conn:
+        ended_at = datetime.now(timezone.utc).isoformat()
         cursor = conn.execute(
-            "UPDATE sessions SET ended_at = ?, summary = ? WHERE id = ?",
-            (ended_at, summary, session_id),
+            """UPDATE sessions SET ended_at = ?, summary = ?, completed_turn_no = ?,
+                       memory_excluded = MAX(memory_excluded, ?)
+               WHERE id = ? AND (ended_at IS NULL OR (completed_turn_no = 0 AND ? > 0))""",
+            (ended_at, summary, turn_no, int(exclude_memory), session_id, turn_no),
         )
         if cursor.rowcount == 0:
-            return None
-    return {"session_id": session_id, "ended_at": ended_at, "summary": summary}
+            # Another worker may have committed while analysis was running.
+            row = conn.execute(
+                "SELECT ended_at, summary FROM sessions WHERE id = ?", (session_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            return {"session_id": session_id, **dict(row), "facts": [], "completed_routine_ids": []}
+        saved = upsert_memory_facts(session_id, facts, transaction=conn) if facts else []
+        marked = []
+        if routine_ids:
+            if routine_date is None:
+                raise ValueError("Missing completion date for routines")
+            marked = mark_routines_completed(routine_ids, routine_date, transaction=conn)
+        if note_ids:
+            mark_family_notes_delivered(note_ids, transaction=conn)
+    return {
+        "session_id": session_id, "ended_at": ended_at, "summary": summary,
+        "facts": saved, "completed_routine_ids": marked,
+    }
 
 
 def delete_session(session_id: str, db_path: Path | None = None) -> bool:
@@ -593,8 +638,8 @@ def delete_family_note(note_id: str, db_path: Path | None = None) -> bool:
 def mark_family_notes_delivered(
     note_ids: list[str],
     db_path: Path | None = None,
+    *, transaction: sqlite3.Connection | None = None,
 ) -> int:
-    init_db(db_path)
     cleaned_ids = list(
         dict.fromkeys(
             nid.strip() for nid in note_ids if isinstance(nid, str) and nid.strip()
@@ -604,7 +649,7 @@ def mark_family_notes_delivered(
         return 0
     delivered_at = datetime.now(timezone.utc).isoformat()
     placeholders = ",".join("?" for _ in cleaned_ids)
-    with closing(_connect(db_path)) as conn, conn:
+    with _write_connection(db_path, transaction) as conn:
         cursor = conn.execute(
             f"""
             UPDATE family_notes
@@ -707,11 +752,11 @@ def upsert_memory_facts(
     session_id: str,
     facts: list[dict],
     db_path: Path | None = None,
+    *, transaction: sqlite3.Connection | None = None,
 ) -> list[dict]:
-    init_db(db_path)
     updated_at = datetime.now(timezone.utc).isoformat()
     saved: list[dict] = []
-    with closing(_connect(db_path)) as conn, conn:
+    with _write_connection(db_path, transaction) as conn:
         for fact in facts:
             category = (fact.get("category") or "").strip()
             fact_key = (fact.get("fact_key") or "").strip()
@@ -1120,13 +1165,13 @@ def mark_routines_completed(
     routine_ids: list[str],
     completed_date: str,
     db_path: Path | None = None,
+    *, transaction: sqlite3.Connection | None = None,
 ) -> list[str]:
-    init_db(db_path)
     cleaned_ids = [rid.strip() for rid in routine_ids if isinstance(rid, str) and rid.strip()]
     if not cleaned_ids:
         return []
     marked: list[str] = []
-    with closing(_connect(db_path)) as conn, conn:
+    with _write_connection(db_path, transaction) as conn:
         for rid in dict.fromkeys(cleaned_ids):
             cursor = conn.execute(
                 """

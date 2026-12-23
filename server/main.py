@@ -2,7 +2,9 @@ from datetime import date, datetime
 import logging
 import os
 import time
+from threading import Lock
 from typing import Literal
+from weakref import WeakValueDictionary
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Response
@@ -504,11 +506,31 @@ def get_session(session_id: str):
     return session
 
 
+# Coalesce retries per session without holding a SQLite write lock during AI calls.
+_completion_locks = WeakValueDictionary()
+_completion_guard = Lock()
+
+
 @app.post("/v1/sessions/{session_id}/complete")
 def complete_session(session_id: str, request: CompleteSessionRequest | None = None):
-    session = storage.get_session(session_id)
+    with _completion_guard:
+        lock = _completion_locks.setdefault(session_id, Lock())
+    with lock:
+        return _complete_session_once(session_id, request)
+
+
+def _complete_session_once(session_id: str, request: CompleteSessionRequest | None):
+    session = storage.get_session(session_id, for_completion=True)
     if session is None:
         raise HTTPException(status_code=404, detail="Session not found.")
+    turn_no = max((t["turn_no"] for t in session["turns"]), default=0)
+    late_first_turn = session["completed_turn_no"] == 0 and turn_no > 0
+    if session["ended_at"] is not None and not late_first_turn:
+        # The arrays describe writes performed by this request only.
+        return {
+            "session_id": session_id, "ended_at": session["ended_at"],
+            "summary": session["summary"], "facts": [], "completed_routine_ids": [],
+        }
     now = datetime.now()
     if request and request.summary is not None:
         summary = request.summary.strip()
@@ -543,14 +565,6 @@ def complete_session(session_id: str, request: CompleteSessionRequest | None = N
             active_routines=active_routines,
             injected_notes=injected_notes,
         )
-    result = storage.complete_session(session_id, summary)
-    if has_rejected_schedule:
-        storage.exclude_sessions_from_memory([session_id])
-    saved_facts = (
-        storage.upsert_memory_facts(session_id, extracted_facts)
-        if extracted_facts
-        else []
-    )
     valid_completed_routine_ids = [
         rid
         for rid in dict.fromkeys(
@@ -560,17 +574,14 @@ def complete_session(session_id: str, request: CompleteSessionRequest | None = N
         )
         if rid in pending_routine_ids
     ]
-    marked_routines = (
-        storage.mark_routines_completed(valid_completed_routine_ids, now.strftime("%Y-%m-%d"))
-        if valid_completed_routine_ids
-        else []
-    )
-    has_user_response = any(
+    valid_delivered_note_ids = []
+    # A nonempty transcript shows participation, not acknowledgement after the note.
+    has_user_participation = any(
         t["turn_no"] >= 1 and (t.get("user_text") or "").strip()
         for t in session["turns"]
     )
     if (
-        has_user_response
+        has_user_participation
         and request is not None
         and request.summary is None
         and request.delivered_note_ids
@@ -586,9 +597,14 @@ def complete_session(session_id: str, request: CompleteSessionRequest | None = N
             )
             if nid in injected_id_set
         ]
-        if valid_delivered_note_ids:
-            storage.mark_family_notes_delivered(valid_delivered_note_ids)
-    return {**result, "facts": saved_facts, "completed_routine_ids": marked_routines}
+    result = storage.complete_session(
+        session_id, summary, turn_no=turn_no, exclude_memory=has_rejected_schedule,
+        facts=extracted_facts, routine_ids=valid_completed_routine_ids,
+        routine_date=now.date().isoformat(), note_ids=valid_delivered_note_ids,
+    )
+    if result is None:
+        raise HTTPException(status_code=404, detail="Session not found.")
+    return result
 
 
 @app.delete("/v1/sessions/{session_id}")
