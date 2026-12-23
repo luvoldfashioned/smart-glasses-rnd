@@ -687,7 +687,7 @@ def list_family_notes(
     if limit < 1 or limit > 100 or offset < 0:
         raise HTTPException(status_code=422, detail="Invalid limit or offset.")
     try:
-        items, total = storage.query_family_notes(
+        items, total, version = storage.query_family_notes_with_version(
             include_delivered=include_delivered,
             status=status,
             limit=limit,
@@ -699,7 +699,7 @@ def list_family_notes(
         "notes": items,
         "total": total,
         "has_more": (offset + len(items)) < total,
-        "queue_version": storage.get_family_note_queue_version(),
+        "queue_version": version,
     }
 
 

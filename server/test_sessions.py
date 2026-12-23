@@ -3286,6 +3286,29 @@ def test_memory_fact_bookmark_toggle_filter_and_family_note_isolation(tmp_path, 
     assert [n["note_id"] for n in live_notes] == [note_a["note_id"], note_b["note_id"]]
 
 
+def test_family_notes_page_version_uses_same_read_snapshot(tmp_path, monkeypatch):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "notes.db"))
+    client = TestClient(main.app)
+    for content in ("첫째", "둘째", "셋째"):
+        assert client.post("/v1/family-notes", json={"author": "보호자", "content": content}).status_code == 201
+    initial = client.get("/v1/family-notes?status=pending").json()
+    original_ids = [note["note_id"] for note in initial["notes"]]
+    original_compute = storage._compute_queue_version
+    observed = []
+
+    def check_snapshot(conn, now_iso):
+        assert conn.in_transaction
+        observed.extend(row["id"] for row in conn.execute(
+            "SELECT id FROM family_notes ORDER BY sort_order, created_at, id"
+        ))
+        return original_compute(conn, now_iso)
+
+    monkeypatch.setattr(storage, "_compute_queue_version", check_snapshot)
+    response = client.get("/v1/family-notes?status=pending").json()
+    assert observed == original_ids
+    assert response["queue_version"] == initial["queue_version"]
+
+
 def test_routine_logs_multi_day_history_and_toggle(tmp_path, monkeypatch):
     db = tmp_path / "test.db"
     monkeypatch.setenv("SSUDAM_DB_PATH", str(db))

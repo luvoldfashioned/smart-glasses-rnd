@@ -943,6 +943,20 @@ def query_family_notes(
     db_path: Path | None = None,
     now: datetime | None = None,
 ) -> tuple[list[dict], int]:
+    items, total, _ = query_family_notes_with_version(
+        include_delivered, status, limit, offset, db_path, now
+    )
+    return items, total
+
+
+def query_family_notes_with_version(
+    include_delivered: bool = False,
+    status: str | None = None,
+    limit: int = 20,
+    offset: int = 0,
+    db_path: Path | None = None,
+    now: datetime | None = None,
+) -> tuple[list[dict], int, str]:
     init_db(db_path)
     now_iso = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
     effective_status = (
@@ -955,6 +969,7 @@ def query_family_notes(
     safe_offset = max(0, offset)
     safe_limit = max(0, limit)
     with closing(_connect(db_path)) as conn:
+        conn.execute("BEGIN")
         if effective_status == "pending":
             where_sql = "WHERE delivered_at IS NULL AND (expires_at IS NULL OR expires_at > ?)"
             where_params: tuple = (now_iso,)
@@ -998,7 +1013,8 @@ def query_family_notes(
             """,
             (*where_params, *order_params, safe_limit, safe_offset),
         ).fetchall()
-    return [_row_to_family_note(row, now_iso) for row in rows], total
+        version = _compute_queue_version(conn, now_iso)
+    return [_row_to_family_note(row, now_iso) for row in rows], total, version
 
 
 def list_family_notes(
