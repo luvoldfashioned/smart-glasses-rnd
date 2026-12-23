@@ -813,3 +813,114 @@ internal suspend fun fetchWindowWeather(context: Context): WindowEnvironment? {
     }
     return result
 }
+
+internal data class CalendarDaySummary(
+    val date: String,
+    val sessionCount: Int,
+    val factCount: Int,
+    val routineCount: Int,
+    val hasBookmarked: Boolean,
+)
+
+internal data class RoutineLogItem(
+    val routineId: String,
+    val title: String,
+    val timeOfDay: String,
+    val completedDate: String,
+    val completedAt: String,
+    val source: String,
+)
+
+internal data class CalendarDayDetail(
+    val date: String,
+    val sessions: List<SessionSummaryItem>,
+    val facts: List<MemoryFactItem>,
+    val routineLogs: List<RoutineLogItem>,
+)
+
+internal suspend fun fetchCalendarMonthSummary(month: String): List<CalendarDaySummary>? {
+    var result: List<CalendarDaySummary>? = null
+    val url = "$SERVER_BASE_URL/v1/calendar".toHttpUrl().newBuilder()
+        .addQueryParameter("month", month)
+        .build()
+    val request = Request.Builder().url(url).get().build()
+    executeJson("Fetch calendar month", request) { json ->
+        val array = json.optJSONArray("days")
+        val list = mutableListOf<CalendarDaySummary>()
+        if (array != null) {
+            for (index in 0 until array.length()) {
+                val item = array.optJSONObject(index) ?: continue
+                list.add(
+                    CalendarDaySummary(
+                        date = item.optString("date"),
+                        sessionCount = item.optInt("session_count", 0),
+                        factCount = item.optInt("fact_count", 0),
+                        routineCount = item.optInt("routine_count", 0),
+                        hasBookmarked = item.optBoolean("has_bookmarked", false),
+                    )
+                )
+            }
+        }
+        result = list
+    }
+    return result
+}
+
+internal suspend fun fetchCalendarDayDetail(date: String): CalendarDayDetail? {
+    var result: CalendarDayDetail? = null
+    val url = "$SERVER_BASE_URL/v1/calendar/day".toHttpUrl().newBuilder()
+        .addQueryParameter("date", date)
+        .build()
+    val request = Request.Builder().url(url).get().build()
+    executeJson("Fetch calendar day", request) { json ->
+        val sessionsArr = json.optJSONArray("sessions")
+        val sessions = mutableListOf<SessionSummaryItem>()
+        if (sessionsArr != null) {
+            for (index in 0 until sessionsArr.length()) {
+                val item = sessionsArr.optJSONObject(index) ?: continue
+                sessions.add(
+                    SessionSummaryItem(
+                        sessionId = item.optString("session_id"),
+                        startedAt = item.optString("started_at"),
+                        endedAt = if (item.isNull("ended_at")) null else item.optString("ended_at"),
+                        summary = item.optString("summary"),
+                        turnCount = item.optInt("turn_count"),
+                        isBookmarked = item.optBoolean("is_bookmarked", false),
+                    )
+                )
+            }
+        }
+        val factsArr = json.optJSONArray("facts")
+        val facts = mutableListOf<MemoryFactItem>()
+        if (factsArr != null) {
+            for (index in 0 until factsArr.length()) {
+                val item = factsArr.optJSONObject(index) ?: continue
+                facts.add(item.toMemoryFactItem())
+            }
+        }
+        val logsArr = json.optJSONArray("routine_logs")
+        val logs = mutableListOf<RoutineLogItem>()
+        if (logsArr != null) {
+            for (index in 0 until logsArr.length()) {
+                val item = logsArr.optJSONObject(index) ?: continue
+                logs.add(
+                    RoutineLogItem(
+                        routineId = item.optString("routine_id"),
+                        title = item.optString("title"),
+                        timeOfDay = item.optString("time_of_day"),
+                        completedDate = item.optString("completed_date"),
+                        completedAt = item.optString("completed_at"),
+                        source = item.optString("source"),
+                    )
+                )
+            }
+        }
+        result = CalendarDayDetail(
+            date = json.optString("date", date),
+            sessions = sessions,
+            facts = facts,
+            routineLogs = logs,
+        )
+    }
+    return result
+}
