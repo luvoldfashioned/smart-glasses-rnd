@@ -823,6 +823,23 @@ def list_routines():
     return {"routines": storage.list_routines()}
 
 
+@app.get("/v1/routine-logs")
+def list_routine_logs(
+    date_from: str | None = None,
+    date_to: str | None = None,
+    routine_id: str | None = None,
+):
+    try:
+        logs = storage.list_routine_logs(
+            date_from=date_from,
+            date_to=date_to,
+            routine_id=routine_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    return {"logs": logs, "total": len(logs)}
+
+
 @app.post("/v1/routines", status_code=201)
 def create_routine(request: RoutineCreateRequest):
     title = request.title.strip()

@@ -316,6 +316,33 @@ def init_db(db_path: Path | None = None) -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS routine_logs (
+                routine_id TEXT NOT NULL,
+                completed_date TEXT NOT NULL,
+                completed_at TEXT NOT NULL,
+                source TEXT NOT NULL DEFAULT 'caregiver',
+                PRIMARY KEY (routine_id, completed_date),
+                FOREIGN KEY (routine_id) REFERENCES routines(id) ON DELETE CASCADE
+            )
+            """
+        )
+        legacy_rows = conn.execute(
+            """
+            SELECT id, last_completed_date, created_at
+            FROM routines
+            WHERE last_completed_date IS NOT NULL AND last_completed_date != ''
+            """
+        ).fetchall()
+        for row in legacy_rows:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO routine_logs (routine_id, completed_date, completed_at, source)
+                VALUES (?, ?, ?, 'legacy')
+                """,
+                (row["id"], row["last_completed_date"], row["created_at"]),
+            )
 
 
 def create_session(db_path: Path | None = None) -> dict[str, str]:
@@ -1596,9 +1623,25 @@ def update_routine(
         if completed_today is _UNSET:
             next_completed = existing["last_completed_date"]
         elif completed_today:
+            completed_at = datetime.now(timezone.utc).isoformat()
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO routine_logs (routine_id, completed_date, completed_at, source)
+                VALUES (?, ?, ?, 'caregiver')
+                """,
+                (routine_id, today_label, completed_at),
+            )
             next_completed = today_label
         else:
-            next_completed = None
+            conn.execute(
+                "DELETE FROM routine_logs WHERE routine_id = ? AND completed_date = ?",
+                (routine_id, today_label),
+            )
+            latest = conn.execute(
+                "SELECT MAX(completed_date) AS max_date FROM routine_logs WHERE routine_id = ?",
+                (routine_id,),
+            ).fetchone()
+            next_completed = latest["max_date"] if latest is not None else None
         conn.execute(
             """
             UPDATE routines
@@ -1627,6 +1670,7 @@ def mark_routines_completed(
     cleaned_ids = [rid.strip() for rid in routine_ids if isinstance(rid, str) and rid.strip()]
     if not cleaned_ids:
         return []
+    completed_at = datetime.now(timezone.utc).isoformat()
     marked: list[str] = []
     with _write_connection(db_path, transaction) as conn:
         for rid in dict.fromkeys(cleaned_ids):
@@ -1639,8 +1683,56 @@ def mark_routines_completed(
                 (completed_date, rid, completed_date),
             )
             if cursor.rowcount > 0:
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO routine_logs (routine_id, completed_date, completed_at, source)
+                    VALUES (?, ?, ?, 'voice')
+                    """,
+                    (rid, completed_date, completed_at),
+                )
                 marked.append(rid)
     return marked
+
+
+def list_routine_logs(
+    date_from: str | None = None,
+    date_to: str | None = None,
+    routine_id: str | None = None,
+    db_path: Path | None = None,
+) -> list[dict]:
+    init_db(db_path)
+    norm_from = normalize_iso_date(date_from)
+    norm_to = normalize_iso_date(date_to)
+    conditions: list[str] = []
+    params: list = []
+    if norm_from:
+        conditions.append("l.completed_date >= ?")
+        params.append(norm_from)
+    if norm_to:
+        conditions.append("l.completed_date <= ?")
+        params.append(norm_to)
+    if routine_id and routine_id.strip():
+        conditions.append("l.routine_id = ?")
+        params.append(routine_id.strip())
+    where_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+    with closing(_connect(db_path)) as conn:
+        rows = conn.execute(
+            f"""
+            SELECT
+                l.routine_id,
+                r.title,
+                r.time_of_day,
+                l.completed_date,
+                l.completed_at,
+                l.source
+            FROM routine_logs l
+            JOIN routines r ON r.id = l.routine_id
+            {where_sql}
+            ORDER BY l.completed_date DESC, l.completed_at DESC, l.routine_id ASC
+            """,
+            tuple(params),
+        ).fetchall()
+    return [dict(row) for row in rows]
 
 
 def delete_routine(routine_id: str, db_path: Path | None = None) -> bool:
