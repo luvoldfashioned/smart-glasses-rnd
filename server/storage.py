@@ -1783,6 +1783,8 @@ def get_calendar_month_summary(
                 "fact_count": 0,
                 "routine_count": 0,
                 "has_bookmarked": False,
+                "has_bookmarked_session": False,
+                "has_bookmarked_fact": False,
             }
             day_map[day_str] = entry
         return entry
@@ -1798,6 +1800,7 @@ def get_calendar_month_summary(
                 bucket["session_count"] += 1
                 if row["is_bookmarked"]:
                     bucket["has_bookmarked"] = True
+                    bucket["has_bookmarked_session"] = True
 
         fact_rows = conn.execute(
             "SELECT event_at, updated_at, is_bookmarked FROM memory_facts"
@@ -1813,6 +1816,7 @@ def get_calendar_month_summary(
                 bucket["fact_count"] += 1
                 if row["is_bookmarked"]:
                     bucket["has_bookmarked"] = True
+                    bucket["has_bookmarked_fact"] = True
 
         routine_rows = conn.execute(
             """
