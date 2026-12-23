@@ -364,12 +364,25 @@ internal enum class FamilyNoteStatusFilter(val label: String, val queryValue: St
     EXPIRED("만료", "expired"),
 }
 
+internal data class FamilyNoteQueryPage(
+    val items: List<FamilyNoteItem>,
+    val total: Int,
+    val hasMore: Boolean,
+    val queueVersion: String,
+)
+
+internal sealed interface ReorderNotesResult {
+    data class Success(val items: List<FamilyNoteItem>, val queueVersion: String) : ReorderNotesResult
+    data object Conflict : ReorderNotesResult
+    data object Failed : ReorderNotesResult
+}
+
 internal suspend fun queryFamilyNotes(
     status: String = "all",
     limit: Int = 20,
     offset: Int = 0,
-): PagedResult<FamilyNoteItem>? {
-    var result: PagedResult<FamilyNoteItem>? = null
+): FamilyNoteQueryPage? {
+    var result: FamilyNoteQueryPage? = null
     val url = "$SERVER_BASE_URL/v1/family-notes".toHttpUrl().newBuilder()
         .addQueryParameter("status", status)
         .addQueryParameter("limit", limit.toString())
@@ -390,9 +403,58 @@ internal suspend fun queryFamilyNotes(
         }
         val total = json.optInt("total", list.size)
         val hasMore = json.optBoolean("has_more", false)
-        result = PagedResult(items = list, total = total, hasMore = hasMore)
+        val queueVersion = json.optString("queue_version")
+        result = FamilyNoteQueryPage(
+            items = list,
+            total = total,
+            hasMore = hasMore,
+            queueVersion = queueVersion,
+        )
     }
     return result
+}
+
+internal suspend fun reorderFamilyNotes(
+    orderedIds: List<String>,
+    greetingNoteId: String?,
+    version: String,
+): ReorderNotesResult = withContext(Dispatchers.IO) {
+    val bodyObj = JSONObject()
+        .put("ordered_ids", JSONArray(orderedIds))
+        .put("greeting_note_id", greetingNoteId ?: JSONObject.NULL)
+        .put("version", version)
+    val request = Request.Builder()
+        .url("$SERVER_BASE_URL/v1/family-notes/order")
+        .put(bodyObj.toString().toRequestBody(jsonMediaType))
+        .build()
+    try {
+        historyClient.newCall(request).execute().use { response ->
+            if (response.code == 409) {
+                return@withContext ReorderNotesResult.Conflict
+            }
+            if (!response.isSuccessful) {
+                Log.w("SsudamHistory", "Reorder family notes failed (HTTP ${response.code})")
+                return@withContext ReorderNotesResult.Failed
+            }
+            val raw = response.body?.string().orEmpty()
+            val json = if (raw.isBlank()) JSONObject() else JSONObject(raw)
+            val array = json.optJSONArray("notes")
+            val list = mutableListOf<FamilyNoteItem>()
+            if (array != null) {
+                for (index in 0 until array.length()) {
+                    val item = array.optJSONObject(index) ?: continue
+                    list.add(item.toFamilyNoteItem())
+                }
+            }
+            ReorderNotesResult.Success(list, json.optString("queue_version"))
+        }
+    } catch (e: IOException) {
+        Log.w("SsudamHistory", "Reorder family notes IO error (${e.javaClass.simpleName})")
+        ReorderNotesResult.Failed
+    } catch (_: JSONException) {
+        Log.w("SsudamHistory", "Reorder family notes returned invalid JSON")
+        ReorderNotesResult.Failed
+    }
 }
 
 internal suspend fun fetchFamilyNotes(includeDelivered: Boolean = true): List<FamilyNoteItem>? =

@@ -333,6 +333,12 @@ private fun FamilyNotesTab(refreshTick: Int) {
     var notesTotal by remember { mutableStateOf(0) }
     var notesHasMore by remember { mutableStateOf(false) }
     var isLoadingMore by remember { mutableStateOf(false) }
+    var isReorderMode by remember { mutableStateOf(false) }
+    var isSavingOrder by remember { mutableStateOf(false) }
+    var reorderDraft by remember { mutableStateOf<List<FamilyNoteItem>>(emptyList()) }
+    var reorderVersion by remember { mutableStateOf("") }
+    var originalGreetingId by remember { mutableStateOf<String?>(null) }
+    var confirmDemoteGreeting by remember { mutableStateOf(false) }
     var selectedAuthor by remember { mutableStateOf(AUTHOR_PRESETS.first()) }
     var contentInput by remember { mutableStateOf("") }
     var deliverOnGreeting by remember { mutableStateOf(false) }
@@ -373,6 +379,55 @@ private fun FamilyNotesTab(refreshTick: Int) {
             }
             isLoading = false
             isLoadingMore = false
+        }
+    }
+
+    fun enterReorderMode() {
+        scope.launch {
+            isLoading = true
+            errorMessage = null
+            val page = queryFamilyNotes(status = "pending", limit = 100, offset = 0)
+            if (page == null) {
+                errorMessage = "대기 메모를 불러오지 못했어요"
+            } else {
+                reorderDraft = page.items
+                reorderVersion = page.queueVersion
+                originalGreetingId = page.items.firstOrNull { it.deliverOnGreeting }?.noteId
+                isReorderMode = true
+            }
+            isLoading = false
+        }
+    }
+
+    fun saveOrder(nextGreetingId: String?) {
+        if (isSavingOrder) return
+        scope.launch {
+            isSavingOrder = true
+            errorMessage = null
+            when (
+                reorderFamilyNotes(
+                    orderedIds = reorderDraft.map { it.noteId },
+                    greetingNoteId = nextGreetingId,
+                    version = reorderVersion,
+                )
+            ) {
+                is ReorderNotesResult.Success -> {
+                    isReorderMode = false
+                    confirmDemoteGreeting = false
+                    loadNotes(append = false)
+                }
+                ReorderNotesResult.Conflict -> {
+                    isReorderMode = false
+                    confirmDemoteGreeting = false
+                    errorMessage = "대기 목록이 변경되어 새로고침했어요. 다시 순서를 바꿔 주세요."
+                    loadNotes(append = false)
+                }
+                ReorderNotesResult.Failed -> {
+                    confirmDemoteGreeting = false
+                    errorMessage = "순서를 저장하지 못했어요"
+                }
+            }
+            isSavingOrder = false
         }
     }
 
@@ -605,35 +660,181 @@ private fun FamilyNotesTab(refreshTick: Int) {
             }
         }
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+    Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            FamilyNoteStatusFilter.entries.forEach { filter ->
-                val active = filter == selectedStatus
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = if (active) SsudamColors.SagePrimary else SsudamColors.WallWarm,
-                    border = if (active) null else BorderStroke(1.dp, Color(0xFFE6E2D8)),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .clickable { selectedStatus = filter },
-                ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (isReorderMode) {
                     Text(
-                        text = filter.label,
+                        text = "전달 순서 편집 중 (${reorderDraft.size}건)",
                         fontSize = 13.sp,
-                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                        color = if (active) Color.White else SsudamColors.TextSecondary,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                        fontWeight = FontWeight.Bold,
+                        color = SsudamColors.SagePrimary,
+                    )
+                } else {
+                    FamilyNoteStatusFilter.entries.forEach { filter ->
+                        val active = filter == selectedStatus
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = if (active) SsudamColors.SagePrimary else SsudamColors.WallWarm,
+                            border = if (active) null else BorderStroke(1.dp, Color(0xFFE6E2D8)),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .clickable { selectedStatus = filter },
+                        ) {
+                            Text(
+                                text = filter.label,
+                                fontSize = 13.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                color = if (active) Color.White else SsudamColors.TextSecondary,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                            )
+                        }
+                    }
+                }
+            }
+            if (isReorderMode) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "취소",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = SsudamColors.TextSecondary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(enabled = !isSavingOrder) { isReorderMode = false }
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                    )
+                    Text(
+                        text = if (isSavingOrder) "저장 중..." else "저장",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SsudamColors.SagePrimary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(enabled = !isSavingOrder && reorderDraft.isNotEmpty()) {
+                                val headId = reorderDraft.firstOrNull()?.noteId
+                                if (originalGreetingId != null && headId != originalGreetingId) {
+                                    confirmDemoteGreeting = true
+                                } else {
+                                    saveOrder(originalGreetingId)
+                                }
+                            }
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
                     )
                 }
+            } else if (selectedStatus == FamilyNoteStatusFilter.ALL || selectedStatus == FamilyNoteStatusFilter.PENDING) {
+                Text(
+                    text = "순서 변경",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = SsudamColors.SagePrimary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(enabled = !isLoading) { enterReorderMode() }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                )
             }
         }
 
-        when {
+        if (isReorderMode) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                items(reorderDraft.size, key = { reorderDraft[it].noteId }) { idx ->
+                    val item = reorderDraft[idx]
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(18.dp),
+                        color = SsudamColors.CardSurface,
+                        border = BorderStroke(1.dp, Color(0xFFE6E2D8)),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "${idx + 1}. ${item.author}",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = SsudamColors.TextPrimary,
+                                    )
+                                    if (item.noteId == originalGreetingId) {
+                                        Text(
+                                            text = if (idx == 0) "첫인사 유지" else "해제 예정",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = SsudamColors.Terracotta,
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = item.content,
+                                    fontSize = 15.sp,
+                                    maxLines = 2,
+                                    color = SsudamColors.TextPrimary,
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = "↑",
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (idx > 0) SsudamColors.SagePrimary else SsudamColors.TextSecondary.copy(alpha = 0.3f),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(enabled = idx > 0 && !isSavingOrder) {
+                                            val next = reorderDraft.toMutableList()
+                                            val tmp = next[idx - 1]
+                                            next[idx - 1] = next[idx]
+                                            next[idx] = tmp
+                                            reorderDraft = next
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                )
+                                Text(
+                                    text = "↓",
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (idx < reorderDraft.lastIndex) SsudamColors.SagePrimary else SsudamColors.TextSecondary.copy(alpha = 0.3f),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(enabled = idx < reorderDraft.lastIndex && !isSavingOrder) {
+                                            val next = reorderDraft.toMutableList()
+                                            val tmp = next[idx + 1]
+                                            next[idx + 1] = next[idx]
+                                            next[idx] = tmp
+                                            reorderDraft = next
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } else when {
             isLoading && notes == null -> {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -849,6 +1050,39 @@ private fun FamilyNotesTab(refreshTick: Int) {
                 }
             }
         }
+    }
+
+    if (confirmDemoteGreeting) {
+        AlertDialog(
+            onDismissRequest = { if (!isSavingOrder) confirmDemoteGreeting = false },
+            containerColor = SsudamColors.PaperBg,
+            titleContentColor = SsudamColors.TextPrimary,
+            textContentColor = SsudamColors.TextSecondary,
+            title = { Text("첫인사 설정을 해제하고 순서를 바꿀까요?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "첫인사 소식이 맨 아래로 내려가면 첫인사 지정이 해제되고, 새 맨 위 소식은 대화 중 자연스럽게 전해집니다.",
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !isSavingOrder,
+                    onClick = { saveOrder(null) },
+                ) {
+                    Text("해제하고 저장", color = SsudamColors.Terracotta, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isSavingOrder,
+                    onClick = { confirmDemoteGreeting = false },
+                ) {
+                    Text("취소", color = SsudamColors.TextSecondary)
+                }
+            },
+        )
     }
 
     resendTarget?.let { target ->
