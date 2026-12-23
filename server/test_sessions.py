@@ -3284,3 +3284,49 @@ def test_memory_fact_bookmark_toggle_filter_and_family_note_isolation(tmp_path, 
 
     live_notes = storage.list_live_family_notes(limit=3, db_path=db)
     assert [n["note_id"] for n in live_notes] == [note_a["note_id"], note_b["note_id"]]
+
+
+def test_routine_logs_multi_day_history_and_toggle(tmp_path, monkeypatch):
+    db = tmp_path / "test.db"
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(db))
+    client = TestClient(main.app)
+
+    r = storage.create_routine(
+        title="아침 혈압약",
+        time_of_day="아침",
+        weekdays=[0, 1, 2, 3, 4, 5, 6],
+        today_str="2026-12-21",
+        db_path=db,
+    )
+    rid = r["routine_id"]
+
+    # 12/21 보호자 체크, 12/22 음성 완료, 12/23 보호자 체크 후 해제
+    storage.update_routine(rid, completed_today=True, today_str="2026-12-21", db_path=db)
+    storage.mark_routines_completed([rid], "2026-12-22", db_path=db)
+    storage.update_routine(rid, completed_today=True, today_str="2026-12-23", db_path=db)
+
+    all_logs = client.get("/v1/routine-logs")
+    assert all_logs.status_code == 200
+    assert all_logs.json()["total"] == 3
+    dates_sources = [(l["completed_date"], l["source"]) for l in all_logs.json()["logs"]]
+    assert dates_sources == [
+        ("2026-12-23", "caregiver"),
+        ("2026-12-22", "voice"),
+        ("2026-12-21", "caregiver"),
+    ]
+
+    # 12/23 체크 해제 시 12/22가 last_completed_date로 복원되어야 함
+    undone = storage.update_routine(rid, completed_today=False, today_str="2026-12-23", db_path=db)
+    assert undone["last_completed_date"] == "2026-12-22"
+
+    range_logs = client.get("/v1/routine-logs?date_from=2026-12-22&date_to=2026-12-23")
+    assert range_logs.status_code == 200
+    assert range_logs.json()["total"] == 1
+    assert range_logs.json()["logs"][0]["completed_date"] == "2026-12-22"
+
+    bad = client.get("/v1/routine-logs?date_from=not-a-date")
+    assert bad.status_code == 422
+
+    # 루틴 삭제 시 이력도 연쇄 삭제
+    storage.delete_routine(rid, db_path=db)
+    assert client.get("/v1/routine-logs").json()["total"] == 0
