@@ -1525,9 +1525,43 @@ private fun resolveEventUrgencyBadge(eventAt: String?, status: String): EventUrg
     }
 }
 
-internal fun formatFactEventAt(eventAt: String): String {
+private fun formatRelativeDayLabel(targetDate: LocalDate, today: LocalDate = LocalDate.now()): String {
+    val days = ChronoUnit.DAYS.between(today, targetDate)
+    return when {
+        days == 0L -> "오늘"
+        days == -1L -> "어제"
+        days in -6L..-2L -> "${-days}일 전"
+        days in -13L..-7L -> "지난주"
+        days in -29L..-14L -> "${-days / 7}주 전"
+        days in -364L..-30L -> "${-days / 30}달 전"
+        days <= -365L -> "${-days / 365}년 전"
+        days == 1L -> "내일"
+        days == 2L -> "모레"
+        days in 3L..6L -> "${days}일 뒤"
+        days in 7L..13L -> "다음 주"
+        else -> "${days / 7}주 뒤"
+    }
+}
+
+private fun formatFactRecordedTime(iso: String): String {
+    val base = formatSessionTime(iso)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val localDate = runCatching {
+            java.time.OffsetDateTime.parse(iso)
+                .atZoneSameInstant(java.time.ZoneId.systemDefault())
+                .toLocalDate()
+        }.getOrNull() ?: runCatching { LocalDate.parse(iso.take(10)) }.getOrNull()
+        if (localDate != null) {
+            return "${formatRelativeDayLabel(localDate)} · $base"
+        }
+    }
+    return base
+}
+
+internal fun formatFactEventAt(eventAt: String, includeRelative: Boolean = false): String {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
         val normalized = eventAt.trim().replace(" ", "T")
+        val targetDate = runCatching { LocalDate.parse(normalized.take(10)) }.getOrNull()
         val formatted = if (normalized.length > 10) {
             runCatching {
                 LocalDateTime.parse(normalized)
@@ -1539,7 +1573,13 @@ internal fun formatFactEventAt(eventAt: String): String {
                     .format(DateTimeFormatter.ofPattern("M월 d일 (E)", Locale.KOREAN)) + " · 시간 미정"
             }.getOrNull()
         }
-        if (formatted != null) return formatted
+        if (formatted != null) {
+            return if (includeRelative && targetDate != null) {
+                "${formatRelativeDayLabel(targetDate)} · $formatted"
+            } else {
+                formatted
+            }
+        }
     }
     return eventAt.replace("T", " ")
 }
@@ -2285,6 +2325,7 @@ private fun MemoryFactsTab(
                         "예정" -> SsudamColors.TagMealFg
                         else -> SsudamColors.TextMuted
                     }
+                    val urgencyBadge = resolveEventUrgencyBadge(item.eventAt, item.status)
                     Surface(
                         modifier = Modifier
                             .animateItem()
@@ -2340,7 +2381,6 @@ private fun MemoryFactsTab(
                                         label = factCategoryLabel(item.category),
                                         style = categoryTagStyle(item.category),
                                     )
-                                    val urgencyBadge = resolveEventUrgencyBadge(item.eventAt, item.status)
                                     if (urgencyBadge != null) {
                                         SsudamTag(
                                             label = urgencyBadge.label,
@@ -2374,7 +2414,9 @@ private fun MemoryFactsTab(
                                 color = SsudamColors.TextPrimary,
                             )
                             val metaParts = buildList {
-                                item.eventAt?.takeIf { it.isNotBlank() }?.let { add(formatFactEventAt(it)) }
+                                item.eventAt?.takeIf { it.isNotBlank() }?.let {
+                                    add(formatFactEventAt(it, includeRelative = urgencyBadge == null))
+                                }
                                 item.place?.takeIf { it.isNotBlank() }?.let { add(it) }
                             }
                             if (metaParts.isNotEmpty()) {
@@ -2391,7 +2433,7 @@ private fun MemoryFactsTab(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = "기록 ${formatSessionTime(item.updatedAt)}",
+                                    text = formatFactRecordedTime(item.updatedAt),
                                     fontSize = 11.5.sp,
                                     color = SsudamColors.TextMuted,
                                 )
