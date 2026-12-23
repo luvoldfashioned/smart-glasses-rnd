@@ -108,9 +108,11 @@ internal fun CaregiverDashboardScreen(onClose: () -> Unit) {
     var notesStatusFilter by remember { mutableStateOf(FamilyNoteStatusFilter.ALL) }
     var factsCategory by remember { mutableStateOf<String?>(null) }
     var factsPeriod by remember { mutableStateOf(HistoryPeriodFilter.ALL) }
+    var factsBookmarkedOnly by remember { mutableStateOf(false) }
     var factsSearchInput by remember { mutableStateOf("") }
     var factsAppliedQuery by remember { mutableStateOf("") }
     var historyPeriod by remember { mutableStateOf(HistoryPeriodFilter.ALL) }
+    var historyBookmarkedOnly by remember { mutableStateOf(false) }
     var historySearchInput by remember { mutableStateOf("") }
     var historyAppliedQuery by remember { mutableStateOf("") }
 
@@ -254,6 +256,8 @@ internal fun CaregiverDashboardScreen(onClose: () -> Unit) {
                     onSelectedCategoryChange = { factsCategory = it },
                     selectedPeriod = factsPeriod,
                     onSelectedPeriodChange = { factsPeriod = it },
+                    bookmarkedOnly = factsBookmarkedOnly,
+                    onBookmarkedOnlyChange = { factsBookmarkedOnly = it },
                     searchInput = factsSearchInput,
                     onSearchInputChange = { factsSearchInput = it },
                     appliedQuery = factsAppliedQuery,
@@ -266,6 +270,8 @@ internal fun CaregiverDashboardScreen(onClose: () -> Unit) {
                     onDetailOpenChange = { isHistoryDetailOpen = it },
                     selectedPeriod = historyPeriod,
                     onSelectedPeriodChange = { historyPeriod = it },
+                    bookmarkedOnly = historyBookmarkedOnly,
+                    onBookmarkedOnlyChange = { historyBookmarkedOnly = it },
                     searchInput = historySearchInput,
                     onSearchInputChange = { historySearchInput = it },
                     appliedQuery = historyAppliedQuery,
@@ -1503,6 +1509,8 @@ private fun MemoryFactsTab(
     onSelectedCategoryChange: (String?) -> Unit,
     selectedPeriod: HistoryPeriodFilter,
     onSelectedPeriodChange: (HistoryPeriodFilter) -> Unit,
+    bookmarkedOnly: Boolean,
+    onBookmarkedOnlyChange: (Boolean) -> Unit,
     searchInput: String,
     onSearchInputChange: (String) -> Unit,
     appliedQuery: String,
@@ -1538,6 +1546,7 @@ private fun MemoryFactsTab(
         val seq = ++loadSeq
         val requestCategory = selectedCategory
         val requestPeriod = selectedPeriod
+        val requestBookmarkedOnly = bookmarkedOnly
         val requestQuery = appliedQuery
         val offset = if (append) facts.orEmpty().size else 0
         if (append) {
@@ -1557,6 +1566,7 @@ private fun MemoryFactsTab(
                 dateFrom = dateFrom,
                 dateTo = dateTo,
                 query = requestQuery,
+                bookmarkedOnly = requestBookmarkedOnly,
             )
             val loadedRoutines = if (append) null else fetchRoutines()
             if (seq != loadSeq) return@launch
@@ -1583,7 +1593,7 @@ private fun MemoryFactsTab(
         }
     }
 
-    LaunchedEffect(refreshTick, selectedCategory, selectedPeriod, appliedQuery) {
+    LaunchedEffect(refreshTick, selectedCategory, selectedPeriod, bookmarkedOnly, appliedQuery) {
         loadFacts(append = false)
     }
 
@@ -1848,6 +1858,25 @@ private fun MemoryFactsTab(
                             )
                         }
                     }
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = if (bookmarkedOnly) Color(0xFFFFF4DF) else Color.Transparent,
+                        border = BorderStroke(
+                            1.dp,
+                            if (bookmarkedOnly) Color(0xFFD69E2E) else Color(0xFFE6E2D8),
+                        ),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable { onBookmarkedOnlyChange(!bookmarkedOnly) },
+                    ) {
+                        Text(
+                            text = if (bookmarkedOnly) "★ 중요만" else "☆ 중요",
+                            fontSize = 12.sp,
+                            fontWeight = if (bookmarkedOnly) FontWeight.Bold else FontWeight.Medium,
+                            color = if (bookmarkedOnly) Color(0xFF9A6A10) else SsudamColors.TextSecondary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1962,7 +1991,7 @@ private fun MemoryFactsTab(
                         ) {
                             SsudamAvatarBadge(size = 48.dp)
                                 Text(
-                                    text = if (selectedCategory == null && selectedPeriod == HistoryPeriodFilter.ALL && appliedQuery.isBlank()) {
+                                    text = if (selectedCategory == null && selectedPeriod == HistoryPeriodFilter.ALL && !bookmarkedOnly && appliedQuery.isBlank()) {
                                         "아직 정리된 안부·일정 기억이 없어요\n대화를 나누면 식사·복약·약속이 여기에 정리됩니다"
                                     } else {
                                         "선택한 조건에 해당하는 기록이 없어요"
@@ -2012,6 +2041,32 @@ private fun MemoryFactsTab(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
+                                        Text(
+                                            text = if (item.isBookmarked) "★" else "☆",
+                                            fontSize = 16.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (item.isBookmarked) Color(0xFFD69E2E) else SsudamColors.TextSecondary.copy(alpha = 0.55f),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable(enabled = busyFactId == null) {
+                                                    scope.launch {
+                                                        busyFactId = item.factId
+                                                        errorMessage = null
+                                                        val updated = setMemoryFactBookmarked(item.factId, !item.isBookmarked)
+                                                        if (updated == null) {
+                                                            errorMessage = "중요 표시를 바꾸지 못했어요"
+                                                        } else if (bookmarkedOnly && !updated.isBookmarked) {
+                                                            loadFacts(append = false)
+                                                        } else {
+                                                            facts = facts.orEmpty().map {
+                                                                if (it.factId == updated.factId) updated else it
+                                                            }
+                                                        }
+                                                        busyFactId = null
+                                                    }
+                                                }
+                                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                                        )
                                         Text(
                                             text = factCategoryLabel(item.category),
                                             fontSize = 14.sp,

@@ -28,6 +28,7 @@ internal data class SessionSummaryItem(
     val endedAt: String?,
     val summary: String,
     val turnCount: Int,
+    val isBookmarked: Boolean = false,
 )
 
 internal data class SessionTurnItem(
@@ -42,6 +43,7 @@ internal data class SessionDetail(
     val endedAt: String?,
     val summary: String,
     val turns: List<SessionTurnItem>,
+    val isBookmarked: Boolean = false,
 )
 
 internal data class FamilyNoteItem(
@@ -101,6 +103,7 @@ internal data class MemoryFactItem(
     val status: String,
     val eventAt: String? = null,
     val place: String? = null,
+    val isBookmarked: Boolean = false,
     val updatedAt: String,
 )
 
@@ -256,6 +259,7 @@ internal suspend fun queryServerSessions(
     dateFrom: String? = null,
     dateTo: String? = null,
     query: String? = null,
+    bookmarkedOnly: Boolean = false,
 ): PagedResult<SessionSummaryItem>? {
     var result: PagedResult<SessionSummaryItem>? = null
     val urlBuilder = "$SERVER_BASE_URL/v1/sessions".toHttpUrl().newBuilder()
@@ -264,6 +268,7 @@ internal suspend fun queryServerSessions(
     if (!dateFrom.isNullOrBlank()) urlBuilder.addQueryParameter("date_from", dateFrom.trim())
     if (!dateTo.isNullOrBlank()) urlBuilder.addQueryParameter("date_to", dateTo.trim())
     if (!query.isNullOrBlank()) urlBuilder.addQueryParameter("q", query.trim())
+    if (bookmarkedOnly) urlBuilder.addQueryParameter("bookmarked_only", "true")
     val request = Request.Builder()
         .url(urlBuilder.build())
         .get()
@@ -281,6 +286,7 @@ internal suspend fun queryServerSessions(
                         endedAt = if (item.isNull("ended_at")) null else item.optString("ended_at"),
                         summary = item.optString("summary"),
                         turnCount = item.optInt("turn_count"),
+                        isBookmarked = item.optBoolean("is_bookmarked", false),
                     )
                 )
             }
@@ -288,6 +294,32 @@ internal suspend fun queryServerSessions(
         val total = json.optInt("total", list.size)
         val hasMore = json.optBoolean("has_more", false)
         result = PagedResult(items = list, total = total, hasMore = hasMore)
+    }
+    return result
+}
+
+internal suspend fun setSessionBookmarked(
+    sessionId: String,
+    isBookmarked: Boolean,
+): SessionSummaryItem? {
+    var result: SessionSummaryItem? = null
+    val payload = JSONObject()
+        .put("is_bookmarked", isBookmarked)
+        .toString()
+        .toRequestBody(jsonMediaType)
+    val request = Request.Builder()
+        .url("$SERVER_BASE_URL/v1/sessions/$sessionId")
+        .patch(payload)
+        .build()
+    executeJson("Bookmark session", request) { item ->
+        result = SessionSummaryItem(
+            sessionId = item.optString("session_id"),
+            startedAt = item.optString("started_at"),
+            endedAt = if (item.isNull("ended_at")) null else item.optString("ended_at"),
+            summary = item.optString("summary"),
+            turnCount = item.optInt("turn_count"),
+            isBookmarked = item.optBoolean("is_bookmarked", isBookmarked),
+        )
     }
     return result
 }
@@ -322,6 +354,7 @@ internal suspend fun fetchServerSessionDetail(sessionId: String): SessionDetail?
             endedAt = if (json.isNull("ended_at")) null else json.optString("ended_at"),
             summary = json.optString("summary"),
             turns = turns,
+            isBookmarked = json.optBoolean("is_bookmarked", false),
         )
     }
     return result
@@ -354,6 +387,7 @@ private fun JSONObject.toMemoryFactItem(): MemoryFactItem = MemoryFactItem(
     status = optString("status"),
     eventAt = if (isNull("event_at")) null else optString("event_at").takeIf { it.isNotBlank() },
     place = if (isNull("place")) null else optString("place").takeIf { it.isNotBlank() },
+    isBookmarked = optBoolean("is_bookmarked", false),
     updatedAt = optString("updated_at"),
 )
 
@@ -538,6 +572,7 @@ internal suspend fun queryMemoryFacts(
     dateFrom: String? = null,
     dateTo: String? = null,
     query: String? = null,
+    bookmarkedOnly: Boolean = false,
 ): PagedResult<MemoryFactItem>? {
     var result: PagedResult<MemoryFactItem>? = null
     val urlBuilder = "$SERVER_BASE_URL/v1/memory-facts".toHttpUrl().newBuilder()
@@ -547,6 +582,7 @@ internal suspend fun queryMemoryFacts(
     if (!dateFrom.isNullOrBlank()) urlBuilder.addQueryParameter("date_from", dateFrom.trim())
     if (!dateTo.isNullOrBlank()) urlBuilder.addQueryParameter("date_to", dateTo.trim())
     if (!query.isNullOrBlank()) urlBuilder.addQueryParameter("q", query.trim())
+    if (bookmarkedOnly) urlBuilder.addQueryParameter("bookmarked_only", "true")
     val request = Request.Builder()
         .url(urlBuilder.build())
         .get()
@@ -590,6 +626,25 @@ internal suspend fun updateMemoryFact(
         .patch(payload)
         .build()
     executeJson("Update memory fact", request) { json ->
+        result = json.toMemoryFactItem()
+    }
+    return result
+}
+
+internal suspend fun setMemoryFactBookmarked(
+    factId: String,
+    isBookmarked: Boolean,
+): MemoryFactItem? {
+    var result: MemoryFactItem? = null
+    val payload = JSONObject()
+        .put("is_bookmarked", isBookmarked)
+        .toString()
+        .toRequestBody(jsonMediaType)
+    val request = Request.Builder()
+        .url("$SERVER_BASE_URL/v1/memory-facts/$factId")
+        .patch(payload)
+        .build()
+    executeJson("Bookmark memory fact", request) { json ->
         result = json.toMemoryFactItem()
     }
     return result
