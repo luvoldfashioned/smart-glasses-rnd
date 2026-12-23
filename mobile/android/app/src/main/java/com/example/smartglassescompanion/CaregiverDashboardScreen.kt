@@ -1094,7 +1094,7 @@ private fun FamilyNotesTab(
                                             style = authorTagStyle(item.author),
                                         )
                                         Text(
-                                            text = formatSessionTime(item.createdAt),
+                                            text = formatNoteCreatedLabel(item.createdAt),
                                             fontSize = 12.sp,
                                             color = SsudamColors.TextMuted,
                                         )
@@ -1140,33 +1140,49 @@ private fun FamilyNotesTab(
                                     lineHeight = 23.sp,
                                     color = SsudamColors.TextPrimary,
                                 )
+                                val noteBottomMeta = when {
+                                    isExpired -> item.expiresAt?.let { "${formatSessionTime(it)} 만료" } ?: "기한 만료"
+                                    pending -> item.expiresAt?.let { "${formatSessionTime(it)}까지 전달" } ?: "전달 기한 없음"
+                                    else -> item.deliveredAt?.let { "${formatSessionTime(it)} 전달" } ?: "전달 완료"
+                                }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    if (!pending) {
+                                    Text(
+                                        text = noteBottomMeta,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (pending && item.expiresAt != null) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (pending && item.expiresAt != null) SsudamColors.SagePrimary else SsudamColors.TextMuted,
+                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        if (!pending) {
+                                            Text(
+                                                text = "다시 전달",
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (busyNoteId == null) SsudamColors.SagePrimary else SsudamColors.TextMuted,
+                                                modifier = Modifier
+                                                    .clip(SsudamShapes.Tag)
+                                                    .clickable(enabled = busyNoteId == null) { resendTarget = item }
+                                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                            )
+                                        }
                                         Text(
-                                            text = "다시 전달",
+                                            text = "삭제",
                                             fontSize = 12.5.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (busyNoteId == null) SsudamColors.SagePrimary else SsudamColors.TextMuted,
+                                            fontWeight = FontWeight.Medium,
+                                            color = SsudamColors.TextMuted,
                                             modifier = Modifier
                                                 .clip(SsudamShapes.Tag)
-                                                .clickable(enabled = busyNoteId == null) { resendTarget = item }
+                                                .clickable(enabled = busyNoteId == null) { confirmDeleteNote = item }
                                                 .padding(horizontal = 8.dp, vertical = 4.dp),
                                         )
                                     }
-                                    Text(
-                                        text = "삭제",
-                                        fontSize = 12.5.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = SsudamColors.TextMuted,
-                                        modifier = Modifier
-                                            .clip(SsudamShapes.Tag)
-                                            .clickable(enabled = busyNoteId == null) { confirmDeleteNote = item }
-                                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                                    )
                                 }
                             }
                         }
@@ -1541,6 +1557,27 @@ private fun formatRelativeDayLabel(targetDate: LocalDate, today: LocalDate = Loc
         days in 7L..13L -> "다음 주"
         else -> "${days / 7}주 뒤"
     }
+}
+
+private fun formatNoteCreatedLabel(iso: String): String {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val zoned = runCatching {
+            java.time.OffsetDateTime.parse(iso)
+                .atZoneSameInstant(java.time.ZoneId.systemDefault())
+        }.getOrNull()
+        if (zoned != null) {
+            val today = LocalDate.now()
+            val targetDate = zoned.toLocalDate()
+            val timePart = zoned.format(DateTimeFormatter.ofPattern("HH:mm"))
+            val days = ChronoUnit.DAYS.between(today, targetDate)
+            return when (days) {
+                0L -> "오늘 $timePart 등록"
+                -1L -> "어제 $timePart 등록"
+                else -> "${zoned.format(DateTimeFormatter.ofPattern("M월 d일 HH:mm"))} 등록"
+            }
+        }
+    }
+    return "${formatSessionTime(iso)} 등록"
 }
 
 private fun formatFactRecordedTime(iso: String): String {
