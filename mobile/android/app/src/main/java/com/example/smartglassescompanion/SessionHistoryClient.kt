@@ -61,28 +61,35 @@ internal enum class FamilyNoteExpiryOption(val label: String) {
     NONE("기한 없음"),
     TODAY("오늘까지"),
     TOMORROW("내일까지"),
+    CUSTOM("직접 선택"),
 }
 
 internal sealed interface CreateFamilyNoteResult {
     data class Success(val item: FamilyNoteItem) : CreateFamilyNoteResult
-    data object GreetingConflict : CreateFamilyNoteResult
+    data class GreetingConflict(val currentId: String, val content: String) : CreateFamilyNoteResult
+    data object GreetingRemoved : CreateFamilyNoteResult
     data object Failed : CreateFamilyNoteResult
 }
 
-internal fun resolveNoteExpiryIso(option: FamilyNoteExpiryOption): String? {
-    if (option == FamilyNoteExpiryOption.NONE) return null
-    val cal = Calendar.getInstance(java.util.TimeZone.getTimeZone("Asia/Seoul"))
-    cal.set(Calendar.HOUR_OF_DAY, 0)
-    cal.set(Calendar.MINUTE, 0)
-    cal.set(Calendar.SECOND, 0)
-    cal.set(Calendar.MILLISECOND, 0)
-    cal.add(Calendar.DAY_OF_MONTH, if (option == FamilyNoteExpiryOption.TODAY) 1 else 2)
-    return String.format(
-        "%04d-%02d-%02dT00:00:00+09:00",
-        cal.get(Calendar.YEAR),
-        cal.get(Calendar.MONTH) + 1,
-        cal.get(Calendar.DAY_OF_MONTH),
-    )
+internal data class NoteDeadline(
+    val option: FamilyNoteExpiryOption = FamilyNoteExpiryOption.NONE,
+    val customMillis: Long? = null,
+) {
+    fun iso(): String? {
+        if (option == FamilyNoteExpiryOption.NONE) return null
+        val seoul = java.util.TimeZone.getTimeZone("Asia/Seoul")
+        val cal = Calendar.getInstance(seoul)
+        if (option == FamilyNoteExpiryOption.CUSTOM) {
+            cal.timeInMillis = requireNotNull(customMillis)
+        } else {
+            cal.add(Calendar.DAY_OF_MONTH, if (option == FamilyNoteExpiryOption.TODAY) 1 else 2)
+            cal.set(Calendar.HOUR_OF_DAY, 0)
+            cal.set(Calendar.MINUTE, 0)
+        }
+        return java.text.SimpleDateFormat(
+            "yyyy-MM-dd'T'HH:mm:00'+09:00'", java.util.Locale.US,
+        ).apply { timeZone = seoul }.format(cal.time)
+    }
 }
 
 internal data class MemoryFactItem(
@@ -375,13 +382,14 @@ internal suspend fun createFamilyNote(
     content: String,
     deliverOnGreeting: Boolean = false,
     expiresAt: String? = null,
-    replaceGreeting: Boolean = false,
+    expectedGreetingId: String? = null,
 ): CreateFamilyNoteResult = withContext(Dispatchers.IO) {
     val jsonObj = JSONObject()
         .put("author", author)
         .put("content", content)
         .put("deliver_on_greeting", deliverOnGreeting)
-        .put("replace_greeting", replaceGreeting)
+        .put("replace_greeting", expectedGreetingId != null)
+        .put("expected_greeting_id", expectedGreetingId)
     if (!expiresAt.isNullOrBlank()) {
         jsonObj.put("expires_at", expiresAt)
     }
@@ -393,7 +401,13 @@ internal suspend fun createFamilyNote(
     try {
         historyClient.newCall(request).execute().use { response ->
             if (response.code == 409) {
-                return@withContext CreateFamilyNoteResult.GreetingConflict
+                val detail = JSONObject(response.body?.string().orEmpty()).getJSONObject("detail")
+                if (detail.isNull("current_note_id")) {
+                    return@withContext CreateFamilyNoteResult.GreetingRemoved
+                }
+                return@withContext CreateFamilyNoteResult.GreetingConflict(
+                    detail.getString("current_note_id"), detail.getString("content"),
+                )
             }
             if (!response.isSuccessful) {
                 Log.w("SsudamHistory", "Create family note failed (HTTP ${response.code})")
@@ -412,11 +426,13 @@ internal suspend fun createFamilyNote(
     }
 }
 
-internal suspend fun resendFamilyNote(noteId: String): FamilyNoteItem? {
+internal suspend fun resendFamilyNote(noteId: String, expiresAt: String?): FamilyNoteItem? {
+    // A missing field keeps the previous deadline. Explicit JSON null clears it.
+    val body = JSONObject().put("expires_at", expiresAt ?: JSONObject.NULL)
     var result: FamilyNoteItem? = null
     val request = Request.Builder()
         .url("$SERVER_BASE_URL/v1/family-notes/$noteId/resend")
-        .post(ByteArray(0).toRequestBody())
+        .post(body.toString().toRequestBody(jsonMediaType))
         .build()
     executeJson("Resend family note", request) { json ->
         result = json.toFamilyNoteItem()

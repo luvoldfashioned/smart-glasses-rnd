@@ -2431,6 +2431,7 @@ def test_priority_family_note_selected_before_limit_and_oldest_first(tmp_path, m
             "content": "새 첫인사 소식입니다.",
             "deliver_on_greeting": True,
             "replace_greeting": True,
+            "expected_greeting_id": p1["note_id"],
         },
     ).json()
     notes_after_replace = client.get("/v1/family-notes").json()["notes"]
@@ -2950,3 +2951,100 @@ def test_option_c_expiry_boundaries_and_prompt_greeting_absence(tmp_path):
 
     with pytest.raises(ValueError):
         storage.reset_family_note_delivery(n1["note_id"], db_path=db, now=t_exp)
+
+
+def test_upgrade_sessions_and_notes_together(tmp_path):
+    db = tmp_path / "legacy.db"
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.executescript("""
+            CREATE TABLE sessions (
+                id TEXT PRIMARY KEY, started_at TEXT NOT NULL, ended_at TEXT,
+                summary TEXT NOT NULL DEFAULT '', memory_excluded INTEGER NOT NULL DEFAULT 0
+            );
+            INSERT INTO sessions VALUES ('s', '2026-01-01', '2026-01-02', '기존 요약', 1);
+            CREATE TABLE family_notes (
+                id TEXT PRIMARY KEY, author TEXT NOT NULL, content TEXT NOT NULL,
+                is_priority INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, delivered_at TEXT
+            );
+            INSERT INTO family_notes VALUES ('a', '가족', '일반', 0, '2026-01-01', NULL);
+            INSERT INTO family_notes VALUES ('b', '가족', '우선', 1, '2026-01-02', NULL);
+        """)
+    storage.init_db(db)
+    storage.init_db(db)
+    assert storage.get_session("s", db)["summary"] == "기존 요약"
+    assert storage.list_active_memory_sessions(db_path=db) == []
+    notes = storage.list_live_family_notes(db_path=db)
+    assert [(n["note_id"], n["deliver_on_greeting"]) for n in notes] == [("b", True), ("a", False)]
+
+
+def test_greeting_confirmation_cannot_replace_another_note(tmp_path, monkeypatch):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    client = TestClient(main.app)
+    url = "/v1/family-notes"
+
+    def create(text, **options):
+        return client.post(url, json={"content": text, "deliver_on_greeting": True, **options})
+
+    first = create("A").json()["note_id"]
+    conflict = create("B")
+    assert conflict.status_code == 409
+    assert conflict.json()["detail"]["current_note_id"] == first
+    assert create("B", replace_greeting=True).status_code == 409
+    approved = {"replace_greeting": True, "expected_greeting_id": first}
+    third = create("C", **approved).json()["note_id"]
+    stale = create("B", **approved)
+    assert stale.status_code == 409
+    assert stale.json()["detail"] == {"current_note_id": third, "content": "C"}
+    assert [n["content"] for n in storage.list_live_family_notes()] == ["C", "A"]
+    assert client.delete(f"{url}/{third}").status_code == 200
+    assert create("B", **approved).status_code == 409
+    assert create("B").status_code == 201
+
+
+@pytest.mark.parametrize("delivered", [False, True])
+@pytest.mark.parametrize("new_deadline", [None, "2099-12-31T23:30:00+09:00"])
+def test_resend_expired_note_requires_explicit_deadline(tmp_path, monkeypatch, delivered, new_deadline):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    client = TestClient(main.app)
+    old = storage.create_family_note(
+        "다시 전할 소식", deliver_on_greeting=True, expires_at="2020-01-02T00:00:00+09:00",
+        now=datetime.fromisoformat("2020-01-01T12:00:00+09:00"),
+    )
+    if delivered:
+        storage.mark_family_notes_delivered([old["note_id"]])
+    newer = storage.create_family_note("다른 소식")
+    url = f"/v1/family-notes/{old['note_id']}/resend"
+    assert client.post(url).status_code == 422
+    assert client.post(url, json={"expires_at": old["expires_at"]}).status_code == 422
+    assert [n["note_id"] for n in storage.list_live_family_notes()] == [newer["note_id"]]
+    result = client.post(url, json={"expires_at": new_deadline})
+    assert result.status_code == 200
+    note = result.json()
+    assert note["expires_at"] == ("2099-12-31T14:30:00+00:00" if new_deadline else None)
+    assert note["status"] == "pending" and not note["deliver_on_greeting"]
+    assert [n["note_id"] for n in storage.list_live_family_notes()] == [
+        newer["note_id"], old["note_id"],
+    ]
+
+
+def test_two_confirmations_for_one_greeting_only_one_wins(tmp_path, monkeypatch):
+    monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
+    first = storage.create_family_note("A", deliver_on_greeting=True)
+    barrier = Barrier(2)
+
+    def replace(content):
+        client = TestClient(main.app)
+        barrier.wait(timeout=10)
+        return client.post("/v1/family-notes", json={
+            "content": content, "deliver_on_greeting": True, "replace_greeting": True,
+            "expected_greeting_id": first["note_id"],
+        })
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = sorted(pool.map(replace, ("B", "C")), key=lambda r: r.status_code)
+    assert [r.status_code for r in responses] == [201, 409]
+    winner = responses[0].json()["note_id"]
+    assert responses[1].json()["detail"]["current_note_id"] == winner
+    assert [(n["note_id"], n["deliver_on_greeting"]) for n in storage.list_live_family_notes()] == [
+        (winner, True), (first["note_id"], False),
+    ]

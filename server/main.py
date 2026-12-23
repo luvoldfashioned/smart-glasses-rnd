@@ -195,6 +195,7 @@ class FamilyNoteCreateRequest(BaseModel):
     deliver_on_greeting: bool | None = None
     expires_at: str | None = None
     replace_greeting: bool = False
+    expected_greeting_id: str | None = None
 
 
 class FamilyNoteResendRequest(BaseModel):
@@ -635,11 +636,15 @@ def create_family_note(request: FamilyNoteCreateRequest):
             deliver_on_greeting=request.deliver_on_greeting,
             expires_at=request.expires_at,
             replace_greeting=request.replace_greeting,
+            expected_greeting_id=request.expected_greeting_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
     except storage.GreetingNoteConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from None
+        raise HTTPException(
+            status_code=409,
+            detail={"current_note_id": exc.current_note_id, "content": exc.content},
+        ) from None
 
 
 @app.get("/v1/family-notes")

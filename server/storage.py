@@ -204,17 +204,14 @@ def init_db(db_path: Path | None = None) -> None:
             row["name"]
             for row in conn.execute("PRAGMA table_info(family_notes)").fetchall()
         }
-        needs_option_c_migration = not {
-            "sort_order",
-            "deliver_on_greeting",
-            "expires_at",
-        } <= note_columns
-        if needs_option_c_migration or "is_priority" not in note_columns:
-            conn.execute("BEGIN IMMEDIATE")
-            note_columns = {
-                row["name"]
-                for row in conn.execute("PRAGMA table_info(family_notes)").fetchall()
-            }
+        queue_columns = {"sort_order", "deliver_on_greeting", "expires_at"}
+        if not (queue_columns | {"is_priority"}) <= note_columns:
+            # The sessions migration may already own the write transaction.
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            note_columns = {row["name"] for row in conn.execute("PRAGMA table_info(family_notes)")}
+        # A concurrent worker may have migrated and reordered notes while we waited.
+        needs_option_c_migration = not queue_columns <= note_columns
         if "is_priority" not in note_columns:
             conn.execute(
                 "ALTER TABLE family_notes ADD COLUMN is_priority INTEGER NOT NULL DEFAULT 0"
@@ -580,7 +577,10 @@ def exclude_sessions_from_memory(session_ids: list[str], db_path: Path | None = 
 
 
 class GreetingNoteConflictError(Exception):
-    """Raised when setting a greeting note would overwrite an existing active one."""
+    def __init__(self, current: sqlite3.Row | None):
+        super().__init__("Greeting selection changed.")
+        self.current_note_id = current["id"] if current else None
+        self.content = current["content"] if current else None
 
 
 def normalize_expires_at(value: str | None) -> str | None:
@@ -647,20 +647,20 @@ def create_family_note(
     deliver_on_greeting: bool | None = None,
     expires_at: str | None = None,
     replace_greeting: bool = False,
+    expected_greeting_id: str | None = None,
     db_path: Path | None = None,
     now: datetime | None = None,
 ) -> dict:
     init_db(db_path)
-    now_dt = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
-    now_iso = now_dt.isoformat()
     norm_expires_at = normalize_expires_at(expires_at)
-    if norm_expires_at is not None and norm_expires_at <= now_iso:
-        raise ValueError("expires_at must be in the future.")
     want_greeting = bool(is_priority) if deliver_on_greeting is None else bool(deliver_on_greeting)
     note_id = str(uuid4())
-    created_at = now_iso
     with closing(_connect(db_path)) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
+        now_iso = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
+        if norm_expires_at is not None and norm_expires_at <= now_iso:
+            raise ValueError("expires_at must be in the future.")
+        created_at = now_iso
         _clear_expired_greeting_notes(conn, now_iso)
         if want_greeting:
             existing_greeting = conn.execute(
@@ -674,11 +674,11 @@ def create_family_note(
                 """,
                 (now_iso,),
             ).fetchone()
+            if existing_greeting is None and replace_greeting:
+                raise GreetingNoteConflictError(None)
             if existing_greeting is not None:
-                if not replace_greeting:
-                    raise GreetingNoteConflictError(
-                        "An active greeting note already exists."
-                    )
+                if not replace_greeting or expected_greeting_id != existing_greeting["id"]:
+                    raise GreetingNoteConflictError(existing_greeting)
                 conn.execute(
                     "UPDATE family_notes SET deliver_on_greeting = 0 WHERE id = ?",
                     (existing_greeting["id"],),
@@ -1148,9 +1148,9 @@ def reset_family_note_delivery(
     now: datetime | None = None,
 ) -> dict | None:
     init_db(db_path)
-    now_iso = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
     with closing(_connect(db_path)) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
+        now_iso = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
         existing = conn.execute(
             "SELECT id, expires_at FROM family_notes WHERE id = ?",
             (note_id,),
