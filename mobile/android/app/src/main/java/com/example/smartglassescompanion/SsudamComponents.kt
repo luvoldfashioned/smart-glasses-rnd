@@ -163,11 +163,6 @@ internal fun SsudamUnderlineTabs(
                     }
                 }
                 Box(modifier = Modifier.fillMaxWidth().height(2.5.dp)) {
-                    HorizontalDivider(
-                        thickness = 1.dp,
-                        color = SsudamColors.SubtleDivider,
-                        modifier = Modifier.align(Alignment.BottomCenter),
-                    )
                     Box(
                         modifier = Modifier
                             .offset(x = indicatorOffset)
