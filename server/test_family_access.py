@@ -107,3 +107,12 @@ def test_verify_user_uses_supabase_user_endpoint(monkeypatch):
     with pytest.raises(HTTPException) as failure:
         asyncio.run(family_access.verify_user("expired", "https://test.example", "publishable"))
     assert failure.value.status_code == 401
+
+
+def test_cloud_run_rejects_local_auth_mode(monkeypatch):
+    monkeypatch.setenv("K_SERVICE", "ssudam-demo")
+    monkeypatch.delenv("SSUDAM_AUTH_MODE", raising=False)
+    with TestClient(main.app) as client:
+        assert client.get("/health").status_code == 503
+        assert client.get("/v1/sessions").status_code == 503
+        assert client.get("/logs").status_code == 503

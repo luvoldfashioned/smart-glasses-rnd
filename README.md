@@ -51,6 +51,14 @@ python server/family_access.py <supabase-user-uuid> <family-uuid>
 연결 정보는 `ssudam_access.memberships`에 저장되며, 운영자가 해당 행을 제거하면 다음 요청부터 접근이 거절됩니다. 가족마다 별도 PostgreSQL 스키마를 사용하고 처음 접근할 때 테이블이 생성됩니다. 이 단계에서는 연결된 구성원에게 동일 가족 API 권한을 부여합니다. Android 앱은 동일한 Supabase 프로젝트로 로그인하고 모든 쓰담 API에 액세스 토큰을 전달합니다. 세부 역할 권한과 여러 가족 중 선택하는 앱 화면은 후속 작업입니다.
 
 
+### Cloud Run 시연 환경
+
+Cloud Run은 `server/`를 빌드 컨텍스트로 사용합니다. `Dockerfile`은 컨테이너 포트에 FastAPI를 바인딩합니다. 업로드 목록과 이미지 복사 목록에는 런타임 코드와 의존성만 포함됩니다.
+
+Supabase의 IPv4 세션 풀러 URI에 인증서 검증을 적용해 PostgreSQL에 연결합니다. 시연 계정의 가족 연결을 클라우드 DB에 먼저 등록합니다. Cloud Run 서비스에 `SSUDAM_AUTH_MODE=supabase`, Supabase 프로젝트 URL과 공개 키를 지정하고, `SSUDAM_DATABASE_URL`과 `GEMINI_API_KEY`는 Secret Manager에서 주입합니다. Cloud Run에서 인증 모드가 빠지면 API가 요청을 거절합니다.
+
+배포 후 `/health` 200, 토큰 없이 기록 조회 401, `/logs` 404를 확인합니다. 이후 Android 시험 앱의 `SSUDAM_ANDROID_SERVER_URL`에 서비스 HTTPS 주소를 지정해 빌드합니다. 폰에서 USB를 뽑고 로그인·메모 등록·안경 대화·기록 조회를 순서대로 확인합니다.
+
 ### Android 로그인 실기 시험
 
 Android 빌드 환경에 `SSUDAM_SUPABASE_URL`, `SSUDAM_SUPABASE_PUBLISHABLE_KEY`, `SSUDAM_ANDROID_SERVER_URL`을 지정한 뒤 `:app:assembleDebug`를 실행합니다. 인증이 설정된 디버그 빌드는 **쓰담 로그인 시험**이라는 별도 앱으로 설치됩니다. 예시로 서버를 PC의 8018 포트에 띄울 때 앱 URL을 `http://localhost:8018`로 지정하고 USB 연결 후 `adb reverse tcp:8018 tcp:8018`을 실행합니다. Android에는 공개 키만 넣습니다.

@@ -59,6 +59,8 @@ app = FastAPI(title="Smart Glasses Companion API")
 @app.middleware("http")
 async def require_family_access(request: Request, call_next):
     mode = os.getenv("SSUDAM_AUTH_MODE", "local")
+    if os.getenv("K_SERVICE") and mode != "supabase":
+        return JSONResponse({"detail": "Cloud authentication unavailable."}, status_code=503)
     if mode == "local" or request.url.path == "/health":
         return await call_next(request)
     if not request.url.path.startswith("/v1/"):
