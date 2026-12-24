@@ -222,6 +222,15 @@ class MainActivity : ComponentActivity() {
                 AccountLoginScreen()
                 return@setContent
             }
+            val guideSettings = remember { getSharedPreferences("ssudam_onboarding", MODE_PRIVATE) }
+            var guideCompleted by remember { mutableStateOf(guideSettings.getBoolean("first_run_complete", false)) }
+            if (!guideCompleted) {
+                FirstRunGuide {
+                    guideSettings.edit().putBoolean("first_run_complete", true).apply()
+                    guideCompleted = true
+                }
+                return@setContent
+            }
             val microphone = Manifest.permission.RECORD_AUDIO
             var status by rememberSaveable { mutableStateOf("말벗 대기 중") }
             var routeInfo by rememberSaveable { mutableStateOf("장치 정보 없음") }
@@ -285,6 +294,17 @@ class MainActivity : ComponentActivity() {
             val bleObserver = if (bleState.observerAvailable) CompanionVoiceService.sharedBleObserver else null
             val isGlassesReady = bleState.ready
             val bleStatus = bleStatusOverride.ifEmpty { bleState.status }
+            var connectionWaitingTooLong by remember { mutableStateOf(false) }
+            var connectionAttempt by remember { mutableIntStateOf(0) }
+            val attemptingGlassesConnection =
+                !isGlassesReady && (bleStatus.contains("연결 중") || bleStatus.contains("탐색 중"))
+            LaunchedEffect(attemptingGlassesConnection, connectionAttempt) {
+                connectionWaitingTooLong = false
+                if (attemptingGlassesConnection) {
+                    delay(12_000L)
+                    connectionWaitingTooLong = true
+                }
+            }
             val captureNextBleSample = CompanionVoiceService.captureNextBleSample
             var bleDecodeRunning by remember { mutableStateOf(false) }
             var saveNextBleLiveInput by remember { mutableStateOf(false) }
@@ -727,7 +747,7 @@ class MainActivity : ComponentActivity() {
                             )
                         }
                         val isGlassesConnecting =
-                            bleStatus.contains("연결 중") || bleStatus.contains("탐색 중")
+                            attemptingGlassesConnection && !connectionWaitingTooLong
                         Column(
                             modifier = Modifier.fillMaxSize(),
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -803,6 +823,7 @@ class MainActivity : ComponentActivity() {
                                                 if (!hasBluetoothPermission) {
                                                     showPermissionGuide = true
                                                 } else {
+                                                    connectionAttempt++
                                                     if (bleState.observerAvailable) {
                                                         CompanionVoiceService.reconnectBle()
                                                     } else {
@@ -1422,6 +1443,8 @@ class MainActivity : ComponentActivity() {
                                     val idleBottomHint = when {
                                         isGlassesReady -> "안경 뒤 버튼을 눌러도 대화가 시작돼요"
                                         isGlassesConnecting -> "안경과 연결하는 중이에요..."
+                                        connectionWaitingTooLong -> "안경이 응답하지 않아요. 전원과 블루투스를 확인해 주세요."
+                                        bleStatus.contains("연결 끊김") -> "안경 연결이 끊겼어요. 전원과 블루투스를 확인해 주세요."
                                         else -> "안경을 켠 뒤 위 '안경 미연결'을 눌러 다시 연결해 주세요"
                                     }
                                     Text(
