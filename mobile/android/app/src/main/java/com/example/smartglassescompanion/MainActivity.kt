@@ -224,11 +224,34 @@ class MainActivity : ComponentActivity() {
             }
             val guideSettings = remember { getSharedPreferences("ssudam_onboarding", MODE_PRIVATE) }
             var guideCompleted by remember { mutableStateOf(guideSettings.getBoolean("first_run_complete", false)) }
-            if (!guideCompleted) {
-                FirstRunGuide {
-                    guideSettings.edit().putBoolean("first_run_complete", true).apply()
-                    guideCompleted = true
+            val sessionState by CompanionVoiceService.uiState.collectAsState()
+            val bleState by CompanionVoiceService.bleState.collectAsState()
+            val startBleStandbyService = {
+                val intent = Intent(this@MainActivity, CompanionVoiceService::class.java)
+                    .setAction(CompanionVoiceService.ACTION_START_STANDBY)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(intent)
+                } else {
+                    startService(intent)
                 }
+            }
+            if (!guideCompleted) {
+                FirstRunGuide(
+                    glassesReady = bleState.ready,
+                    glassesStatus = bleState.status,
+                    onPermissionsReady = { startBleStandbyService() },
+                    onReconnectGlasses = {
+                        if (bleState.observerAvailable) {
+                            CompanionVoiceService.reconnectBle()
+                        } else {
+                            startBleStandbyService()
+                        }
+                    },
+                    onFinish = {
+                        guideSettings.edit().putBoolean("first_run_complete", true).apply()
+                        guideCompleted = true
+                    },
+                )
                 return@setContent
             }
             val microphone = Manifest.permission.RECORD_AUDIO
@@ -254,8 +277,6 @@ class MainActivity : ComponentActivity() {
             var isListeningTouch by remember { mutableStateOf(false) }
             var touchCount by remember { mutableStateOf(0) }
             var touchStatus by remember { mutableStateOf("") }
-            val sessionState by CompanionVoiceService.uiState.collectAsState()
-            val bleState by CompanionVoiceService.bleState.collectAsState()
             val scope = rememberCoroutineScope()
             LaunchedEffect(transportMode) {
                 volumeControlStream = if (transportMode == VoiceTransportMode.BLE) {
@@ -403,15 +424,6 @@ class MainActivity : ComponentActivity() {
                 observeBle = granted
                 if (!granted) bleStatusOverride = "블루투스 권한을 허용해 주세요"
             }
-            val startBleStandbyService = {
-                val intent = Intent(this@MainActivity, CompanionVoiceService::class.java)
-                    .setAction(CompanionVoiceService.ACTION_START_STANDBY)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    startForegroundService(intent)
-                } else {
-                    startService(intent)
-                }
-            }
             val startVoiceService = { playStartChime: Boolean ->
                 CompanionVoiceService.markStarting()
                 val intent = Intent(this@MainActivity, CompanionVoiceService::class.java)
@@ -471,11 +483,6 @@ class MainActivity : ComponentActivity() {
             ) { granted ->
                 status = if (granted) "마이크 사용 허용됨" else "마이크 사용이 거부됐어요"
             }
-            var showPermissionGuide by remember { mutableStateOf(
-                checkSelfPermission(microphone) != PackageManager.PERMISSION_GRANTED ||
-                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !hasBluetoothPermission)
-            ) }
-            var showGlassesGuide by remember { mutableStateOf(false) }
             DisposableEffect(Unit) {
                 val observer = LifecycleEventObserver { _, event ->
                     if (event == Lifecycle.Event.ON_RESUME) {
@@ -485,57 +492,6 @@ class MainActivity : ComponentActivity() {
                 }
                 lifecycle.addObserver(observer)
                 onDispose { lifecycle.removeObserver(observer) }
-            }
-            val requestSetupPermissions = rememberLauncherForActivityResult(
-                ActivityResultContracts.RequestMultiplePermissions()
-            ) {
-                hasBluetoothPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
-                    checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
-                if (checkSelfPermission(microphone) != PackageManager.PERMISSION_GRANTED ||
-                    !hasBluetoothPermission) {
-                    showGlassesGuide = true
-                }
-            }
-            if (showPermissionGuide) {
-                AlertDialog(
-                    onDismissRequest = { showPermissionGuide = false },
-                    title = { Text("쓰담 사용 준비") },
-                    text = { Text("안경 연결을 위해 주변 기기 권한이, 대화를 위해 마이크 권한이 필요해요. 다음 화면에서 허용해 주세요.") },
-                    confirmButton = {
-                        TextButton(onClick = {
-                            showPermissionGuide = false
-                            val permissions = mutableListOf(microphone)
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                permissions.add(Manifest.permission.BLUETOOTH_CONNECT)
-                            }
-                            requestSetupPermissions.launch(permissions.toTypedArray())
-                        }) { Text("권한 허용하기") }
-                    },
-                    dismissButton = { TextButton(onClick = { showPermissionGuide = false }) { Text("나중에") } },
-                )
-            }
-            if (showGlassesGuide) {
-                AlertDialog(
-                    onDismissRequest = { showGlassesGuide = false },
-                    title = { Text("안경 연결하기") },
-                    text = { Text("1. 안경 전원이 켜져 있는지 확인해 주세요.\n2. 휴대전화 블루투스 설정에서 W610을 연결해 주세요.\n3. 쓰담으로 돌아와 안경 미연결을 눌러 다시 연결해 주세요.\n\n권한이 거부되었다면 앱 설정에서 주변 기기와 마이크를 허용해 주세요.") },
-                    confirmButton = {
-                        TextButton(onClick = {
-                            showGlassesGuide = false
-                            startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
-                        }) { Text("블루투스 설정") }
-                    },
-                    dismissButton = {
-                        Row {
-                            TextButton(onClick = {
-                                showGlassesGuide = false
-                                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                    Uri.fromParts("package", packageName, null)))
-                            }) { Text("앱 권한 설정") }
-                            TextButton(onClick = { showGlassesGuide = false }) { Text("닫기") }
-                        }
-                    },
-                )
             }
             val requestNotifications = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestPermission()
@@ -820,8 +776,8 @@ class MainActivity : ComponentActivity() {
                                             .clickable(enabled = canReconnectGlasses) {
                                                 hasBluetoothPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
                                                     checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
-                                                if (!hasBluetoothPermission) {
-                                                    showPermissionGuide = true
+                                                if (!hasBluetoothPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                                    requestBluetoothConnect.launch(Manifest.permission.BLUETOOTH_CONNECT)
                                                 } else {
                                                     connectionAttempt++
                                                     if (bleState.observerAvailable) {
@@ -829,7 +785,6 @@ class MainActivity : ComponentActivity() {
                                                     } else {
                                                         startBleStandbyService()
                                                     }
-                                                    showGlassesGuide = true
                                                 }
                                             },
                                     ) {
@@ -1453,14 +1408,41 @@ class MainActivity : ComponentActivity() {
                                         fontWeight = FontWeight.Medium,
                                         color = Color(0xFF6B5B47),
                                     )
+                                    if (connectionWaitingTooLong || (!isGlassesReady && bleStatus.contains("연결 끊김"))) {
+                                        Text(
+                                            text = "블루투스 설정 열기 ›",
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = SsudamColors.SagePrimary,
+                                            modifier = Modifier
+                                                .clip(SsudamShapes.Tag)
+                                                .clickable {
+                                                    startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                                                }
+                                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                                        )
+                                    }
                                     primaryCta()
                                     if (BuildConfig.DEBUG && showDevTools) {
-                                        TextButton(onClick = { showDevTools = false }) {
-                                            Text(
-                                                text = "개발자 점검 도구 접기 ▴",
-                                                fontSize = 12.sp,
-                                                color = SsudamColors.TextSecondary,
-                                            )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            TextButton(onClick = {
+                                                guideSettings.edit().putBoolean("first_run_complete", false).apply()
+                                                guideCompleted = false
+                                                showDevTools = false
+                                            }) {
+                                                Text(
+                                                    text = "첫 안내 다시 보기",
+                                                    fontSize = 12.sp,
+                                                    color = SsudamColors.SagePrimary,
+                                                )
+                                            }
+                                            TextButton(onClick = { showDevTools = false }) {
+                                                Text(
+                                                    text = "개발자 점검 도구 접기 ▴",
+                                                    fontSize = 12.sp,
+                                                    color = SsudamColors.TextSecondary,
+                                                )
+                                            }
                                         }
                                     }
                                 }
