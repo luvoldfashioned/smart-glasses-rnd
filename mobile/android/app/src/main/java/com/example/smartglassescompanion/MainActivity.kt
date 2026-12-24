@@ -12,6 +12,8 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.Settings
+import android.net.Uri
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -59,6 +61,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
@@ -87,6 +90,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
@@ -446,13 +451,71 @@ class MainActivity : ComponentActivity() {
             ) { granted ->
                 status = if (granted) "마이크 사용 허용됨" else "마이크 사용이 거부됐어요"
             }
-            val requestCoarseLocation = rememberLauncherForActivityResult(
-                ActivityResultContracts.RequestPermission()
-            ) {}
-            LaunchedEffect(Unit) {
-                if (checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-                    requestCoarseLocation.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+            var showPermissionGuide by remember { mutableStateOf(
+                checkSelfPermission(microphone) != PackageManager.PERMISSION_GRANTED ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !hasBluetoothPermission)
+            ) }
+            var showGlassesGuide by remember { mutableStateOf(false) }
+            DisposableEffect(Unit) {
+                val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) {
+                        hasBluetoothPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+                    }
                 }
+                lifecycle.addObserver(observer)
+                onDispose { lifecycle.removeObserver(observer) }
+            }
+            val requestSetupPermissions = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestMultiplePermissions()
+            ) {
+                hasBluetoothPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                    checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+                if (checkSelfPermission(microphone) != PackageManager.PERMISSION_GRANTED ||
+                    !hasBluetoothPermission) {
+                    showGlassesGuide = true
+                }
+            }
+            if (showPermissionGuide) {
+                AlertDialog(
+                    onDismissRequest = { showPermissionGuide = false },
+                    title = { Text("쓰담 사용 준비") },
+                    text = { Text("안경 연결을 위해 주변 기기 권한이, 대화를 위해 마이크 권한이 필요해요. 다음 화면에서 허용해 주세요.") },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            showPermissionGuide = false
+                            val permissions = mutableListOf(microphone)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                permissions.add(Manifest.permission.BLUETOOTH_CONNECT)
+                            }
+                            requestSetupPermissions.launch(permissions.toTypedArray())
+                        }) { Text("권한 허용하기") }
+                    },
+                    dismissButton = { TextButton(onClick = { showPermissionGuide = false }) { Text("나중에") } },
+                )
+            }
+            if (showGlassesGuide) {
+                AlertDialog(
+                    onDismissRequest = { showGlassesGuide = false },
+                    title = { Text("안경 연결하기") },
+                    text = { Text("1. 안경 전원이 켜져 있는지 확인해 주세요.\n2. 휴대전화 블루투스 설정에서 W610을 연결해 주세요.\n3. 쓰담으로 돌아와 안경 미연결을 눌러 다시 연결해 주세요.\n\n권한이 거부되었다면 앱 설정에서 주변 기기와 마이크를 허용해 주세요.") },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            showGlassesGuide = false
+                            startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                        }) { Text("블루투스 설정") }
+                    },
+                    dismissButton = {
+                        Row {
+                            TextButton(onClick = {
+                                showGlassesGuide = false
+                                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.fromParts("package", packageName, null)))
+                            }) { Text("앱 권한 설정") }
+                            TextButton(onClick = { showGlassesGuide = false }) { Text("닫기") }
+                        }
+                    },
+                )
             }
             val requestNotifications = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestPermission()
@@ -726,7 +789,7 @@ class MainActivity : ComponentActivity() {
                                         isGlassesConnecting -> "연결 중"
                                         else -> "안경 미연결"
                                     }
-                                    val canReconnectGlasses = !sessionState.active && !isGlassesReady && hasBluetoothPermission
+                                    val canReconnectGlasses = !sessionState.active && !isGlassesReady && !isGlassesConnecting
                                     Surface(
                                         shape = RoundedCornerShape(50),
                                         color = badgeContainerColor,
@@ -735,10 +798,17 @@ class MainActivity : ComponentActivity() {
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(50))
                                             .clickable(enabled = canReconnectGlasses) {
-                                                if (bleState.observerAvailable) {
-                                                    CompanionVoiceService.reconnectBle()
+                                                hasBluetoothPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                                                    checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+                                                if (!hasBluetoothPermission) {
+                                                    showPermissionGuide = true
                                                 } else {
-                                                    startBleStandbyService()
+                                                    if (bleState.observerAvailable) {
+                                                        CompanionVoiceService.reconnectBle()
+                                                    } else {
+                                                        startBleStandbyService()
+                                                    }
+                                                    showGlassesGuide = true
                                                 }
                                             },
                                     ) {
