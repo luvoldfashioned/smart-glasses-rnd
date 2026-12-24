@@ -48,8 +48,14 @@ PostgreSQL 통합 시험은 폐기 가능한 별도 DB의 연결 문자열을 `S
 python server/family_access.py <supabase-user-uuid> <family-uuid>
 ```
 
-연결 정보는 `ssudam_access.memberships`에 저장되며, 운영자가 해당 행을 제거하면 다음 요청부터 접근이 거절됩니다. 가족마다 별도 PostgreSQL 스키마를 사용하고 처음 접근할 때 테이블이 생성됩니다. 이 단계에서는 연결된 구성원에게 동일 가족 API 권한을 부여합니다. Android 로그인 연동과 세부 역할 권한은 별도 작업입니다.
+연결 정보는 `ssudam_access.memberships`에 저장되며, 운영자가 해당 행을 제거하면 다음 요청부터 접근이 거절됩니다. 가족마다 별도 PostgreSQL 스키마를 사용하고 처음 접근할 때 테이블이 생성됩니다. 이 단계에서는 연결된 구성원에게 동일 가족 API 권한을 부여합니다. Android 앱은 동일한 Supabase 프로젝트로 로그인하고 모든 쓰담 API에 액세스 토큰을 전달합니다. 세부 역할 권한과 여러 가족 중 선택하는 앱 화면은 후속 작업입니다.
 
+
+### Android 로그인 실기 시험
+
+Android 빌드 환경에 `SSUDAM_SUPABASE_URL`, `SSUDAM_SUPABASE_PUBLISHABLE_KEY`, `SSUDAM_ANDROID_SERVER_URL`을 지정한 뒤 `:app:assembleDebug`를 실행합니다. 인증이 설정된 디버그 빌드는 **쓰담 로그인 시험**이라는 별도 앱으로 설치됩니다. 예시로 서버를 PC의 8018 포트에 띄울 때 앱 URL을 `http://localhost:8018`로 지정하고 USB 연결 후 `adb reverse tcp:8018 tcp:8018`을 실행합니다. Android에는 공개 키만 넣습니다.
+
+서버에 가족 연결을 등록한 시험 계정으로 로그인해 보호자 메모의 등록 및 조회를 확인합니다. 보호자 관리에서 로그아웃한 뒤 같은 가족의 다른 계정으로 로그인해 메모가 보이는지 확인하고, 다른 가족 계정에서는 보이지 않는지 확인합니다. 앱은 로그인 세션을 메모리에 보관하고 프로세스를 다시 시작하면 로그인 화면을 표시합니다.
 
 ### Gemini Live 연결 테스트
 

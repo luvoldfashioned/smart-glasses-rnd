@@ -27,6 +27,12 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okio.ByteString
 import org.json.JSONObject
 
+private val liveTokenClient = OkHttpClient.Builder()
+    .callTimeout(20, TimeUnit.SECONDS)
+    .followRedirects(false)
+    .addInterceptor(AppAccount.interceptor)
+    .build()
+
 private val liveCheckClient = OkHttpClient.Builder()
     .callTimeout(8, TimeUnit.SECONDS)
     .build()
@@ -101,7 +107,7 @@ internal suspend fun withLiveConnection(
     useSession: suspend (WebSocket, ReceiveChannel<JSONObject>) -> String,
 ): String = withContext(Dispatchers.IO) {
     val coarseLocation = context?.let { resolveCoarseLocation(it) }
-    val tokenUrl = "http://localhost:8000/v1/live-tokens".toHttpUrl().newBuilder().apply {
+    val tokenUrl = "$serverBaseUrl/v1/live-tokens".toHttpUrl().newBuilder().apply {
         if (manualActivity) addQueryParameter("manual_activity", "true")
         if (coarseLocation != null) {
             addQueryParameter("lat", coarseLocation.lat)
@@ -114,7 +120,7 @@ internal suspend fun withLiveConnection(
         .post(ByteArray(0).toRequestBody())
         .build()
     val (token, injectedNoteIds) = try {
-        liveCheckClient.newCall(tokenRequest).execute().use { response ->
+        liveTokenClient.newCall(tokenRequest).execute().use { response ->
             if (!response.isSuccessful) return@withContext "토큰 발급 실패 (HTTP ${response.code})"
             val json = JSONObject(response.body?.string().orEmpty())
             val noteIds = if (json.has("injected_note_ids")) {
@@ -133,7 +139,7 @@ internal suspend fun withLiveConnection(
             json.optString("token") to noteIds
         }
     } catch (_: IOException) {
-        return@withContext "PC의 토큰 서버에 연결하지 못했습니다"
+        return@withContext "쓰담 서버에 연결하지 못했습니다"
     } catch (_: org.json.JSONException) {
         return@withContext "토큰 서버 응답을 읽지 못했습니다"
     }

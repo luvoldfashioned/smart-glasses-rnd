@@ -109,7 +109,7 @@ private const val CAREGIVER_PREFS_NAME = "ssudam_caregiver"
 private const val KEY_CUSTOM_AUTHORS = "custom_authors"
 
 @Composable
-internal fun CaregiverDashboardScreen(onClose: () -> Unit) {
+internal fun CaregiverDashboardScreen(onClose: () -> Unit, onSignOut: (() -> Unit)? = null) {
     val scope = rememberCoroutineScope()
     val pagerState = rememberPagerState(initialPage = 0) { CaregiverTab.entries.size }
     val selectedTab = CaregiverTab.entries[pagerState.currentPage]
@@ -153,6 +153,11 @@ internal fun CaregiverDashboardScreen(onClose: () -> Unit) {
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (onSignOut != null) {
+                    androidx.compose.material3.TextButton(onClick = onSignOut) {
+                        Text("로그아웃")
+                    }
+                }
                 SsudamIconButton(
                     contentDescription = "사용 안내",
                     active = showTutorial,

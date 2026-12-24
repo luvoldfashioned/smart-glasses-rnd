@@ -209,6 +209,14 @@ class MainActivity : ComponentActivity() {
         )
         volumeControlStream = AudioManager.STREAM_VOICE_CALL
         setContent {
+            val loggedIn by AppAccount.signedIn.collectAsState()
+            if (accountLoginEnabled && !loggedIn) {
+                LaunchedEffect(Unit) {
+                    stopService(Intent(this@MainActivity, CompanionVoiceService::class.java))
+                }
+                AccountLoginScreen()
+                return@setContent
+            }
             val microphone = Manifest.permission.RECORD_AUDIO
             var status by rememberSaveable { mutableStateOf("말벗 대기 중") }
             var routeInfo by rememberSaveable { mutableStateOf("장치 정보 없음") }
@@ -563,7 +571,16 @@ class MainActivity : ComponentActivity() {
                 ) { dashboardOpen ->
                 if (dashboardOpen) {
                     Surface(modifier = Modifier.fillMaxSize(), color = SsudamColors.PaperBg) {
-                        CaregiverDashboardScreen(onClose = { showHistory = false })
+                        CaregiverDashboardScreen(
+                            onClose = { showHistory = false },
+                            onSignOut = if (accountLoginEnabled && !sessionState.active) {
+                                {
+                                    showHistory = false
+                                    stopService(Intent(this@MainActivity, CompanionVoiceService::class.java))
+                                    AppAccount.signOut()
+                                }
+                            } else null,
+                        )
                     }
                 } else {
                     val hasSheet = displayTranscript.isNotEmpty() || showDevTools
