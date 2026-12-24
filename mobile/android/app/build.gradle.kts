@@ -41,7 +41,6 @@ android {
         debug {
             if (supabaseUrl.isNotBlank()) {
                 applicationIdSuffix = ".authcheck"
-                resValue("string", "app_display_name", "쓰담 로그인 시험")
             }
         }
     }
