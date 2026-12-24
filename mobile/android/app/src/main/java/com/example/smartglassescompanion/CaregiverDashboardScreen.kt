@@ -205,6 +205,7 @@ internal fun CaregiverDashboardScreen(onClose: () -> Unit, onSignOut: (() -> Uni
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
+            beyondViewportPageCount = CaregiverTab.entries.size - 1,
             userScrollEnabled = !isHistoryDetailOpen,
             pageSpacing = 16.dp,
         ) { page ->
@@ -1844,7 +1845,13 @@ private fun MemoryFactsTab(
         }
     }
 
+    var lastCalendarMonth by remember { mutableStateOf<YearMonth?>(null) }
     LaunchedEffect(calendarMonth) {
+        if (lastCalendarMonth == null) {
+            lastCalendarMonth = calendarMonth
+            return@LaunchedEffect
+        }
+        lastCalendarMonth = calendarMonth
         refreshCalendarMonth()
     }
 
