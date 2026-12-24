@@ -34,9 +34,22 @@ if (!(Test-Path .env)) { Copy-Item .env.example .env }
 
 개발 검증 DB는 서버 실행 전 `SSUDAM_DB_PATH` 환경변수에 별도 SQLite 경로를 지정할 수 있습니다. 미지정 시 `server/ssudam.db`를 사용합니다.
 
-PostgreSQL 개발 시험 시 `SSUDAM_DATABASE_URL`에 PostgreSQL 연결 문자열을 지정합니다. 함수에 명시적인 SQLite 경로를 전달하면 해당 파일을 사용합니다. PostgreSQL 스키마는 첫 저장 호출 시 생성됩니다. 기존 SQLite 데이터 복사는 별도 작업이며 현재 API는 단일 사용자 개발용입니다. 외부 공개 전에 인증과 가족별 접근 검증이 필요합니다.
+PostgreSQL 개발 시험 시 `SSUDAM_DATABASE_URL`에 PostgreSQL 연결 문자열을 지정합니다. 함수에 명시적인 SQLite 경로를 전달하면 해당 파일을 사용합니다. PostgreSQL 스키마는 첫 저장 호출 시 생성됩니다. 기존 SQLite 데이터 복사는 별도 작업입니다. 기본 모드(`SSUDAM_AUTH_MODE=local`)는 인증 없이 동작하므로 로컬 개발에만 사용합니다.
 
-PostgreSQL 통합 시험은 폐기 가능한 별도 DB의 연결 문자열을 `SSUDAM_TEST_POSTGRES_URL`에 설정하고 `pytest server/test_postgres.py`로 실행합니다.
+PostgreSQL 통합 시험은 폐기 가능한 별도 DB의 연결 문자열을 `SSUDAM_TEST_POSTGRES_URL`에 설정하고 `pytest server/test_postgres.py server/test_family_access.py`로 실행합니다.
+
+### 가족 인증 개발 모드
+
+서버에 `SSUDAM_AUTH_MODE=supabase`, `SSUDAM_DATABASE_URL`, `SSUDAM_SUPABASE_URL`, `SSUDAM_SUPABASE_PUBLISHABLE_KEY`를 설정합니다. API 요청은 Supabase 로그인 세션의 `Authorization: Bearer <access_token>`을 사용합니다. 접속할 수 있는 가족이 여럿이면 `X-Family-ID`에 가족 UUID를 전달합니다.
+
+운영자가 먼저 Supabase 사용자 UUID와 가족 UUID를 연결합니다. 같은 가족의 돌봄 참여자에게는 같은 가족 UUID를 지정합니다.
+
+```sh
+python server/family_access.py <supabase-user-uuid> <family-uuid>
+```
+
+연결 정보는 `ssudam_access.memberships`에 저장되며, 운영자가 해당 행을 제거하면 다음 요청부터 접근이 거절됩니다. 가족마다 별도 PostgreSQL 스키마를 사용하고 처음 접근할 때 테이블이 생성됩니다. 이 단계에서는 연결된 구성원에게 동일 가족 API 권한을 부여합니다. Android 로그인 연동과 세부 역할 권한은 별도 작업입니다.
+
 
 ### Gemini Live 연결 테스트
 

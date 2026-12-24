@@ -5,15 +5,21 @@ import time
 from threading import Lock
 from typing import Literal
 from weakref import WeakValueDictionary
+from uuid import UUID
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Response
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse
 from google import genai
 from google.genai import errors, types
 import httpx
 from httpx import RequestError
 from pydantic import BaseModel
 
+import psycopg
+
+import family_access
 import storage
 from prompts import (
     CompanionReply,
@@ -48,6 +54,46 @@ END_CONVERSATION_TOOL = types.Tool(
 )
 
 app = FastAPI(title="Smart Glasses Companion API")
+
+
+@app.middleware("http")
+async def require_family_access(request: Request, call_next):
+    mode = os.getenv("SSUDAM_AUTH_MODE", "local")
+    if mode == "local" or request.url.path == "/health":
+        return await call_next(request)
+    if not request.url.path.startswith("/v1/"):
+        return JSONResponse({"detail": "Not found."}, status_code=404)
+
+    database_url = os.getenv("SSUDAM_DATABASE_URL")
+    auth_url = os.getenv("SSUDAM_SUPABASE_URL", "").rstrip("/")
+    publishable_key = os.getenv("SSUDAM_SUPABASE_PUBLISHABLE_KEY")
+    if mode != "supabase" or not database_url or not auth_url.startswith("https://") or not publishable_key:
+        return JSONResponse({"detail": "Family authentication unavailable."}, status_code=503)
+
+    scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+    if scheme.lower() != "bearer" or not token or any(ch.isspace() for ch in token):
+        return JSONResponse({"detail": "Access token required."}, status_code=401,
+                            headers={"WWW-Authenticate": "Bearer"})
+    header = request.headers.get("X-Family-ID")
+    try:
+        requested = UUID(header) if header is not None else None
+    except ValueError:
+        return JSONResponse({"detail": "Invalid family ID."}, status_code=400)
+    try:
+        user_id = await family_access.verify_user(token, auth_url, publishable_key)
+        family_id = await run_in_threadpool(family_access.resolve_family, database_url, user_id, requested)
+    except HTTPException as exc:
+        headers = {"WWW-Authenticate": "Bearer"} if exc.status_code == 401 else None
+        return JSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers=headers)
+    except psycopg.Error:
+        return JSONResponse({"detail": "Family access service unavailable."}, status_code=503)
+
+    scope = family_access.family_scope.set(family_id)
+    try:
+        return await call_next(request)
+    finally:
+        family_access.family_scope.reset(scope)
+
 
 conversation_logs: list[dict] = []
 WEATHER_CACHE_TTL_SECONDS = 600.0
