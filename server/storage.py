@@ -8,6 +8,8 @@ import re
 import sqlite3
 from uuid import uuid4
 
+from database import PostgresConnection
+
 DEFAULT_DB_PATH = Path(__file__).resolve().parent / "ssudam.db"
 _UNSET = object()
 _EVENT_AT_RE = re.compile(r"\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2})?")
@@ -138,11 +140,31 @@ def get_db_path() -> Path:
     return Path(os.getenv("SSUDAM_DB_PATH", str(DEFAULT_DB_PATH)))
 
 
-def _connect(db_path: Path | None = None) -> sqlite3.Connection:
+def _connect(db_path: Path | None = None) -> sqlite3.Connection | PostgresConnection:
+    database_url = os.getenv("SSUDAM_DATABASE_URL")
+    if db_path is None and database_url:
+        return PostgresConnection(database_url)
     conn = sqlite3.connect(db_path or get_db_path())
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
+
+
+def _columns(conn, table: str) -> set[str]:
+    if isinstance(conn, PostgresConnection):
+        rows = conn.execute(
+            "SELECT column_name AS name FROM information_schema.columns "
+            "WHERE table_schema = current_schema() AND table_name = ?", (table,)
+        )
+    else:
+        rows = conn.execute(f"PRAGMA table_info({table})")
+    return {row["name"] for row in rows.fetchall()}
+
+
+def _begin(conn, *, write: bool = True) -> None:
+    # PostgreSQL connections already own a transaction-scoped advisory lock.
+    if not isinstance(conn, PostgresConnection):
+        conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
 
 
 def init_db(db_path: Path | None = None) -> None:
@@ -160,15 +182,12 @@ def init_db(db_path: Path | None = None) -> None:
             )
             """
         )
-        session_columns = {
-            row["name"]
-            for row in conn.execute("PRAGMA table_info(sessions)").fetchall()
-        }
+        session_columns = _columns(conn, "sessions")
         if not {"memory_excluded", "completed_turn_no", "is_bookmarked"} <= session_columns:
             # Multiple workers may start against the same older database.
             if not conn.in_transaction:
-                conn.execute("BEGIN IMMEDIATE")
-            session_columns = {row["name"] for row in conn.execute("PRAGMA table_info(sessions)")}
+                _begin(conn)
+            session_columns = _columns(conn, "sessions")
         if "memory_excluded" not in session_columns:
             conn.execute(
                 "ALTER TABLE sessions ADD COLUMN memory_excluded INTEGER NOT NULL DEFAULT 0"
@@ -208,16 +227,13 @@ def init_db(db_path: Path | None = None) -> None:
             )
             """
         )
-        note_columns = {
-            row["name"]
-            for row in conn.execute("PRAGMA table_info(family_notes)").fetchall()
-        }
+        note_columns = _columns(conn, "family_notes")
         queue_columns = {"sort_order", "deliver_on_greeting", "expires_at"}
         if not (queue_columns | {"is_priority"}) <= note_columns:
             # The sessions migration may already own the write transaction.
             if not conn.in_transaction:
-                conn.execute("BEGIN IMMEDIATE")
-            note_columns = {row["name"] for row in conn.execute("PRAGMA table_info(family_notes)")}
+                _begin(conn)
+            note_columns = _columns(conn, "family_notes")
         # A concurrent worker may have migrated and reordered notes while we waited.
         needs_option_c_migration = not queue_columns <= note_columns
         if "is_priority" not in note_columns:
@@ -284,17 +300,11 @@ def init_db(db_path: Path | None = None) -> None:
             )
             """
         )
-        existing_columns = {
-            row["name"]
-            for row in conn.execute("PRAGMA table_info(memory_facts)").fetchall()
-        }
+        existing_columns = _columns(conn, "memory_facts")
         if not {"event_at", "place", "is_bookmarked"} <= existing_columns:
             if not conn.in_transaction:
-                conn.execute("BEGIN IMMEDIATE")
-            existing_columns = {
-                row["name"]
-                for row in conn.execute("PRAGMA table_info(memory_facts)").fetchall()
-            }
+                _begin(conn)
+            existing_columns = _columns(conn, "memory_facts")
         if "event_at" not in existing_columns:
             conn.execute("ALTER TABLE memory_facts ADD COLUMN event_at TEXT")
         if "place" not in existing_columns:
@@ -330,7 +340,7 @@ def init_db(db_path: Path | None = None) -> None:
             )
             """
         )
-        log_columns = {row["name"] for row in conn.execute("PRAGMA table_info(routine_logs)")}
+        log_columns = _columns(conn, "routine_logs")
         if "title_at_completion" not in log_columns:
             conn.execute("ALTER TABLE routine_logs ADD COLUMN title_at_completion TEXT")
         if "time_at_completion" not in log_columns:
@@ -351,8 +361,9 @@ def init_db(db_path: Path | None = None) -> None:
         for row in legacy_rows:
             conn.execute(
                 """
-                INSERT OR IGNORE INTO routine_logs (routine_id, completed_date, completed_at, source, title_at_completion, time_at_completion)
+                INSERT INTO routine_logs (routine_id, completed_date, completed_at, source, title_at_completion, time_at_completion)
                 VALUES (?, ?, ?, 'legacy', ?, ?)
+                ON CONFLICT(routine_id, completed_date) DO NOTHING
                 """,
                 (row["id"], row["last_completed_date"], row["created_at"], row["title"], row["time_of_day"]),
             )
@@ -541,7 +552,7 @@ def list_sessions(
 
 
 @contextmanager
-def _write_connection(db_path: Path | None, transaction: sqlite3.Connection | None):
+def _write_connection(db_path: Path | None, transaction: sqlite3.Connection | PostgresConnection | None):
     if transaction is not None:
         yield transaction  # Only the outer transaction may commit or roll back.
         return
@@ -561,7 +572,7 @@ def complete_session(
         ended_at = datetime.now(timezone.utc).isoformat()
         cursor = conn.execute(
             """UPDATE sessions SET ended_at = ?, summary = ?, completed_turn_no = ?,
-                       memory_excluded = MAX(memory_excluded, ?)
+                       memory_excluded = CASE WHEN memory_excluded = 1 OR ? = 1 THEN 1 ELSE 0 END
                WHERE id = ? AND (ended_at IS NULL OR (completed_turn_no = 0 AND ? > 0))""",
             (ended_at, summary, turn_no, int(exclude_memory), session_id, turn_no),
         )
@@ -691,7 +702,7 @@ class QueueOrderConflictError(Exception):
     """Raised when the pending family-note queue changed since the caller read it."""
 
 
-def _compute_queue_version(conn: sqlite3.Connection, now_iso: str) -> str:
+def _compute_queue_version(conn: sqlite3.Connection | PostgresConnection, now_iso: str) -> str:
     rows = conn.execute(
         """
         SELECT id, sort_order, deliver_on_greeting, expires_at
@@ -733,7 +744,7 @@ def reorder_family_notes(
         raise ValueError("ordered_ids must contain unique non-empty note IDs.")
     target_greeting = greeting_note_id.strip() if isinstance(greeting_note_id, str) and greeting_note_id.strip() else None
     with closing(_connect(db_path)) as conn, conn:
-        conn.execute("BEGIN IMMEDIATE")
+        _begin(conn)
         now_iso = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
         _clear_expired_greeting_notes(conn, now_iso)
         current_version = _compute_queue_version(conn, now_iso)
@@ -806,7 +817,7 @@ def _family_note_status(
     return "pending"
 
 
-def _clear_expired_greeting_notes(conn: sqlite3.Connection, now_iso: str) -> None:
+def _clear_expired_greeting_notes(conn: sqlite3.Connection | PostgresConnection, now_iso: str) -> None:
     conn.execute(
         """
         UPDATE family_notes
@@ -855,7 +866,7 @@ def create_family_note(
     want_greeting = bool(is_priority) if deliver_on_greeting is None else bool(deliver_on_greeting)
     note_id = str(uuid4())
     with closing(_connect(db_path)) as conn, conn:
-        conn.execute("BEGIN IMMEDIATE")
+        _begin(conn)
         now_iso = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
         if norm_expires_at is not None and norm_expires_at <= now_iso:
             raise ValueError("expires_at must be in the future.")
@@ -969,7 +980,7 @@ def query_family_notes_with_version(
     safe_offset = max(0, offset)
     safe_limit = max(0, limit)
     with closing(_connect(db_path)) as conn:
-        conn.execute("BEGIN")
+        _begin(conn, write=False)
         if effective_status == "pending":
             where_sql = "WHERE delivered_at IS NULL AND (expires_at IS NULL OR expires_at > ?)"
             where_params: tuple = (now_iso,)
@@ -999,9 +1010,9 @@ def query_family_notes_with_version(
             order_params = (now_iso, now_iso, now_iso)
         total = int(
             conn.execute(
-                f"SELECT COUNT(*) FROM family_notes {where_sql}",
+                f"SELECT COUNT(*) AS total FROM family_notes {where_sql}",
                 where_params,
-            ).fetchone()[0]
+            ).fetchone()["total"]
         )
         rows = conn.execute(
             f"""
@@ -1096,7 +1107,7 @@ def delete_family_note(note_id: str, db_path: Path | None = None) -> bool:
 def mark_family_notes_delivered(
     note_ids: list[str],
     db_path: Path | None = None,
-    *, transaction: sqlite3.Connection | None = None,
+    *, transaction: sqlite3.Connection | PostgresConnection | None = None,
 ) -> int:
     cleaned_ids = list(
         dict.fromkeys(
@@ -1162,7 +1173,7 @@ _RELATIVE_SCHEDULE_KEY_RE = re.compile(
 
 
 def _schedule_target(
-    conn: sqlite3.Connection, key: str, when: str | None, place: str | None, kind: str | None,
+    conn: sqlite3.Connection | PostgresConnection, key: str, when: str | None, place: str | None, kind: str | None,
 ) -> tuple[str, str | None] | None:
     # Include previously split keys even if the original row has since been deleted.
     prefix = key + "_"
@@ -1210,7 +1221,7 @@ def upsert_memory_facts(
     session_id: str,
     facts: list[dict],
     db_path: Path | None = None,
-    *, transaction: sqlite3.Connection | None = None,
+    *, transaction: sqlite3.Connection | PostgresConnection | None = None,
 ) -> list[dict]:
     updated_at = datetime.now(timezone.utc).isoformat()
     saved: list[dict] = []
@@ -1420,7 +1431,7 @@ def reset_family_note_delivery(
 ) -> dict | None:
     init_db(db_path)
     with closing(_connect(db_path)) as conn, conn:
-        conn.execute("BEGIN IMMEDIATE")
+        _begin(conn)
         now_iso = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
         existing = conn.execute(
             "SELECT id, expires_at FROM family_notes WHERE id = ?",
@@ -1527,7 +1538,7 @@ def update_memory_fact(
     init_db(db_path)
     updated_at = datetime.now(timezone.utc).isoformat()
     with closing(_connect(db_path)) as conn, conn:
-        conn.execute("BEGIN IMMEDIATE")
+        _begin(conn)
         existing = conn.execute(
             "SELECT content, status, event_at, place, is_bookmarked, updated_at FROM memory_facts WHERE id = ?",
             (fact_id,),
@@ -1714,8 +1725,9 @@ def update_routine(
             completed_at = datetime.now(timezone.utc).isoformat()
             conn.execute(
                 """
-                INSERT OR IGNORE INTO routine_logs (routine_id, completed_date, completed_at, source, title_at_completion, time_at_completion)
+                INSERT INTO routine_logs (routine_id, completed_date, completed_at, source, title_at_completion, time_at_completion)
                 VALUES (?, ?, ?, 'caregiver', ?, ?)
+                ON CONFLICT(routine_id, completed_date) DO NOTHING
                 """,
                 (routine_id, today_label, completed_at, next_title, next_slot),
             )
@@ -1753,7 +1765,7 @@ def mark_routines_completed(
     routine_ids: list[str],
     completed_date: str,
     db_path: Path | None = None,
-    *, transaction: sqlite3.Connection | None = None,
+    *, transaction: sqlite3.Connection | PostgresConnection | None = None,
 ) -> list[str]:
     cleaned_ids = [rid.strip() for rid in routine_ids if isinstance(rid, str) and rid.strip()]
     if not cleaned_ids:
@@ -1773,8 +1785,9 @@ def mark_routines_completed(
             if cursor.rowcount > 0:
                 conn.execute(
                     """
-                    INSERT OR IGNORE INTO routine_logs (routine_id, completed_date, completed_at, source, title_at_completion, time_at_completion)
+                    INSERT INTO routine_logs (routine_id, completed_date, completed_at, source, title_at_completion, time_at_completion)
                     SELECT id, ?, ?, 'voice', title, time_of_day FROM routines WHERE id = ?
+                    ON CONFLICT(routine_id, completed_date) DO NOTHING
                     """,
                     (completed_date, completed_at, rid),
                 )
