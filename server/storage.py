@@ -175,7 +175,23 @@ def _begin(conn, *, write: bool = True) -> None:
         conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
 
 
+_initialized_pg_scopes: set[tuple[str, str | None]] = set()
+
+
+def reset_init_cache() -> None:
+    _initialized_pg_scopes.clear()
+
+
 def init_db(db_path: Path | None = None) -> None:
+    database_url = os.getenv("SSUDAM_DATABASE_URL") if db_path is None else None
+    family_id = family_scope.get() if db_path is None else None
+    pg_cache_key = (
+        (database_url, str(family_id) if family_id is not None else None)
+        if database_url
+        else None
+    )
+    if pg_cache_key is not None and pg_cache_key in _initialized_pg_scopes:
+        return
     with closing(_connect(db_path)) as conn, conn:
         conn.execute(
             """
@@ -375,6 +391,8 @@ def init_db(db_path: Path | None = None) -> None:
                 """,
                 (row["id"], row["last_completed_date"], row["created_at"], row["title"], row["time_of_day"]),
             )
+    if pg_cache_key is not None:
+        _initialized_pg_scopes.add(pg_cache_key)
 
 
 def create_session(db_path: Path | None = None) -> dict[str, str]:
