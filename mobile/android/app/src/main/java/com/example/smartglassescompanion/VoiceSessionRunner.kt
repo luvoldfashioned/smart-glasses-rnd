@@ -17,6 +17,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -27,6 +28,14 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.WebSocket
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicInteger
+
+private data class PendingTurnSave(
+    val sessionId: String,
+    val turnIndex: Int,
+    val userText: String,
+    val assistantText: String,
+)
 
 internal fun formatAudioDevice(device: AudioDeviceInfo?): String {
     if (device == null) return "장치 미확인"
@@ -185,9 +194,18 @@ internal suspend fun Context.runVoiceSession(
         context = this,
         onInjectedNoteIds = { injectedNoteIds = it },
     ) { socket, messages ->
+    coroutineScope {
     var outputDevice: AudioDeviceInfo? = null
     var serverSessionId: String? = null
-    var recordedTurns = 0
+    val recordedTurns = AtomicInteger(0)
+    val pendingTurns = Channel<PendingTurnSave>(Channel.UNLIMITED)
+    val turnSaverJob = launch(NonCancellable + Dispatchers.IO) {
+        for (item in pendingTurns) {
+            if (saveServerTurn(item.sessionId, item.turnIndex, item.userText, item.assistantText)) {
+                recordedTurns.incrementAndGet()
+            }
+        }
+    }
     var endedNormally = false
     var endedByNoSpeech = false
     var skipEndAudio = false
@@ -200,7 +218,7 @@ internal suspend fun Context.runVoiceSession(
         val greeting = playOpeningGreeting(socket, messages, device, onStatus, onTranscript, onPartialTranscript)
         val sid = serverSessionId
         if (sid != null && greeting.isNotEmpty()) {
-            saveServerTurn(sid, 0, "", greeting)
+            pendingTurns.trySend(PendingTurnSave(sid, 0, "", greeting))
         }
         var turn = 1
         while (currentCoroutineContext().isActive) {
@@ -218,10 +236,8 @@ internal suspend fun Context.runVoiceSession(
                 onTranscript = onTranscript,
                 onPartialTranscript = onPartialTranscript,
                 onTurnRecorded = { userText, assistantText ->
-                    val sid = serverSessionId ?: return@runTurn
-                    if (saveServerTurn(sid, currentTurn, userText, assistantText)) {
-                        recordedTurns += 1
-                    }
+                    val activeSid = serverSessionId ?: return@runTurn
+                    pendingTurns.trySend(PendingTurnSave(activeSid, currentTurn, userText, assistantText))
                 },
             )
             when (outcome) {
@@ -255,6 +271,7 @@ internal suspend fun Context.runVoiceSession(
         endReason
     } finally {
         withContext(NonCancellable) {
+            pendingTurns.close()
             if (!endedNormally) transport.stopCapture()
             if (!skipEndAudio) {
                 outputDevice?.let { device ->
@@ -269,14 +286,16 @@ internal suspend fun Context.runVoiceSession(
                 }
             }
             transport.release()
+            withTimeoutOrNull(10_000) { turnSaverJob.join() }
             serverSessionId?.let { sid ->
-                if (recordedTurns > 0) {
+                if (recordedTurns.get() > 0) {
                     completeServerSession(sid, injectedNoteIds)
                 } else {
                     deleteServerSession(sid)
                 }
             }
         }
+    }
     }
     }
 }
