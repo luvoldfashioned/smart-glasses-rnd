@@ -9,6 +9,7 @@ import sqlite3
 from uuid import uuid4
 
 from database import PostgresConnection
+from family_access import family_scope
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parent / "ssudam.db"
 _UNSET = object()
@@ -142,6 +143,13 @@ def get_db_path() -> Path:
 
 def _connect(db_path: Path | None = None) -> sqlite3.Connection | PostgresConnection:
     database_url = os.getenv("SSUDAM_DATABASE_URL")
+    family_id = family_scope.get()
+    if family_id is not None:
+        if not database_url or db_path is not None:
+            raise RuntimeError("Family storage requires the configured PostgreSQL database.")
+        return PostgresConnection(database_url, family_id)
+    if os.getenv("SSUDAM_AUTH_MODE", "local") != "local" and db_path is None:
+        raise RuntimeError("Authenticated storage requires a family scope.")
     if db_path is None and database_url:
         return PostgresConnection(database_url)
     conn = sqlite3.connect(db_path or get_db_path())

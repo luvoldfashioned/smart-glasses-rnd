@@ -1,0 +1,8 @@
+*
+!Dockerfile
+!requirements.txt
+!main.py
+!database.py
+!family_access.py
+!prompts.py
+!storage.py

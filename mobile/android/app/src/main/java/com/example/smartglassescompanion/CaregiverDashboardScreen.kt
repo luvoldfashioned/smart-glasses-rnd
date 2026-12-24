@@ -86,6 +86,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 
 private enum class CaregiverTab(val label: String) {
@@ -109,7 +110,7 @@ private const val CAREGIVER_PREFS_NAME = "ssudam_caregiver"
 private const val KEY_CUSTOM_AUTHORS = "custom_authors"
 
 @Composable
-internal fun CaregiverDashboardScreen(onClose: () -> Unit) {
+internal fun CaregiverDashboardScreen(onClose: () -> Unit, onSignOut: (() -> Unit)? = null) {
     val scope = rememberCoroutineScope()
     val pagerState = rememberPagerState(initialPage = 0) { CaregiverTab.entries.size }
     val selectedTab = CaregiverTab.entries[pagerState.currentPage]
@@ -153,6 +154,11 @@ internal fun CaregiverDashboardScreen(onClose: () -> Unit) {
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (onSignOut != null) {
+                    androidx.compose.material3.TextButton(onClick = onSignOut) {
+                        Text("로그아웃")
+                    }
+                }
                 SsudamIconButton(
                     contentDescription = "사용 안내",
                     active = showTutorial,
@@ -1796,6 +1802,10 @@ private fun MemoryFactsTab(
             } else {
                 resolvePeriodDateRange(requestPeriod)
             }
+            val routinesRequest = if (!append) async { fetchRoutines() } else null
+            val dayRequest = if (!append && requestDate != null) {
+                async { fetchCalendarDayDetail(requestDate.toString()) }
+            } else null
             val loadedFacts = queryMemoryFacts(
                 category = requestCategory,
                 limit = 20,
@@ -1805,10 +1815,8 @@ private fun MemoryFactsTab(
                 query = requestQuery,
                 bookmarkedOnly = requestBookmarkedOnly,
             )
-            val loadedRoutines = if (append) null else fetchRoutines()
-            val loadedDayDetail = if (!append && requestDate != null) {
-                fetchCalendarDayDetail(requestDate.toString())
-            } else null
+            val loadedRoutines = routinesRequest?.await()
+            val loadedDayDetail = dayRequest?.await()
             if (seq != loadSeq) return@launch
             if (loadedFacts == null) {
                 errorMessage = "안부·일정 기록을 불러오지 못했어요"

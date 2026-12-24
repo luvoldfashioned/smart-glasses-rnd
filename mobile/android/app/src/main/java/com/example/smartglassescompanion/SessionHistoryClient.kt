@@ -16,10 +16,11 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
-private const val SERVER_BASE_URL = "http://localhost:8000"
 private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 private val historyClient = OkHttpClient.Builder()
-    .callTimeout(10, TimeUnit.SECONDS)
+    .callTimeout(20, TimeUnit.SECONDS)
+    .followRedirects(false)
+    .addInterceptor(AppAccount.interceptor)
     .build()
 
 internal data class SessionSummaryItem(
@@ -145,7 +146,7 @@ private suspend fun executeJson(
 internal suspend fun startServerSession(): String? {
     var sessionId: String? = null
     val request = Request.Builder()
-        .url("$SERVER_BASE_URL/v1/sessions")
+        .url("$serverBaseUrl/v1/sessions")
         .post(ByteArray(0).toRequestBody())
         .build()
     executeJson("Start session", request) { json ->
@@ -166,7 +167,7 @@ internal suspend fun saveServerTurn(
         .toString()
         .toRequestBody(jsonMediaType)
     val request = Request.Builder()
-        .url("$SERVER_BASE_URL/v1/sessions/$sessionId/turns/$turnNo")
+        .url("$serverBaseUrl/v1/sessions/$sessionId/turns/$turnNo")
         .put(payload)
         .build()
     return executeJson("Save turn $turnNo", request)
@@ -186,7 +187,7 @@ internal suspend fun completeServerSession(
         ByteArray(0).toRequestBody()
     }
     val request = Request.Builder()
-        .url("$SERVER_BASE_URL/v1/sessions/$sessionId/complete")
+        .url("$serverBaseUrl/v1/sessions/$sessionId/complete")
         .post(body)
         .build()
     executeJson("Complete session", request) { json ->
@@ -199,7 +200,7 @@ internal suspend fun completeServerSession(
 
 internal suspend fun deleteServerSession(sessionId: String): Boolean {
     val request = Request.Builder()
-        .url("$SERVER_BASE_URL/v1/sessions/$sessionId")
+        .url("$serverBaseUrl/v1/sessions/$sessionId")
         .delete()
         .build()
     return executeJson("Delete session", request)
@@ -262,7 +263,7 @@ internal suspend fun queryServerSessions(
     bookmarkedOnly: Boolean = false,
 ): PagedResult<SessionSummaryItem>? {
     var result: PagedResult<SessionSummaryItem>? = null
-    val urlBuilder = "$SERVER_BASE_URL/v1/sessions".toHttpUrl().newBuilder()
+    val urlBuilder = "$serverBaseUrl/v1/sessions".toHttpUrl().newBuilder()
         .addQueryParameter("limit", limit.toString())
         .addQueryParameter("offset", offset.toString())
     if (!dateFrom.isNullOrBlank()) urlBuilder.addQueryParameter("date_from", dateFrom.trim())
@@ -308,7 +309,7 @@ internal suspend fun setSessionBookmarked(
         .toString()
         .toRequestBody(jsonMediaType)
     val request = Request.Builder()
-        .url("$SERVER_BASE_URL/v1/sessions/$sessionId")
+        .url("$serverBaseUrl/v1/sessions/$sessionId")
         .patch(payload)
         .build()
     executeJson("Bookmark session", request) { item ->
@@ -330,7 +331,7 @@ internal suspend fun fetchServerSessions(): List<SessionSummaryItem>? =
 internal suspend fun fetchServerSessionDetail(sessionId: String): SessionDetail? {
     var result: SessionDetail? = null
     val request = Request.Builder()
-        .url("$SERVER_BASE_URL/v1/sessions/$sessionId")
+        .url("$serverBaseUrl/v1/sessions/$sessionId")
         .get()
         .build()
     executeJson("Fetch session detail", request) { json ->
@@ -417,7 +418,7 @@ internal suspend fun queryFamilyNotes(
     offset: Int = 0,
 ): FamilyNoteQueryPage? {
     var result: FamilyNoteQueryPage? = null
-    val url = "$SERVER_BASE_URL/v1/family-notes".toHttpUrl().newBuilder()
+    val url = "$serverBaseUrl/v1/family-notes".toHttpUrl().newBuilder()
         .addQueryParameter("status", status)
         .addQueryParameter("limit", limit.toString())
         .addQueryParameter("offset", offset.toString())
@@ -458,7 +459,7 @@ internal suspend fun reorderFamilyNotes(
         .put("greeting_note_id", greetingNoteId ?: JSONObject.NULL)
         .put("version", version)
     val request = Request.Builder()
-        .url("$SERVER_BASE_URL/v1/family-notes/order")
+        .url("$serverBaseUrl/v1/family-notes/order")
         .put(bodyObj.toString().toRequestBody(jsonMediaType))
         .build()
     try {
@@ -512,7 +513,7 @@ internal suspend fun createFamilyNote(
     }
     val payload = jsonObj.toString().toRequestBody(jsonMediaType)
     val request = Request.Builder()
-        .url("$SERVER_BASE_URL/v1/family-notes")
+        .url("$serverBaseUrl/v1/family-notes")
         .post(payload)
         .build()
     try {
@@ -548,7 +549,7 @@ internal suspend fun resendFamilyNote(noteId: String, expiresAt: String?): Famil
     val body = JSONObject().put("expires_at", expiresAt ?: JSONObject.NULL)
     var result: FamilyNoteItem? = null
     val request = Request.Builder()
-        .url("$SERVER_BASE_URL/v1/family-notes/$noteId/resend")
+        .url("$serverBaseUrl/v1/family-notes/$noteId/resend")
         .post(body.toString().toRequestBody(jsonMediaType))
         .build()
     executeJson("Resend family note", request) { json ->
@@ -559,7 +560,7 @@ internal suspend fun resendFamilyNote(noteId: String, expiresAt: String?): Famil
 
 internal suspend fun deleteFamilyNote(noteId: String): Boolean {
     val request = Request.Builder()
-        .url("$SERVER_BASE_URL/v1/family-notes/$noteId")
+        .url("$serverBaseUrl/v1/family-notes/$noteId")
         .delete()
         .build()
     return executeJson("Delete family note", request)
@@ -575,7 +576,7 @@ internal suspend fun queryMemoryFacts(
     bookmarkedOnly: Boolean = false,
 ): PagedResult<MemoryFactItem>? {
     var result: PagedResult<MemoryFactItem>? = null
-    val urlBuilder = "$SERVER_BASE_URL/v1/memory-facts".toHttpUrl().newBuilder()
+    val urlBuilder = "$serverBaseUrl/v1/memory-facts".toHttpUrl().newBuilder()
         .addQueryParameter("limit", limit.toString())
         .addQueryParameter("offset", offset.toString())
     if (!category.isNullOrBlank()) urlBuilder.addQueryParameter("category", category.trim())
@@ -623,7 +624,7 @@ internal suspend fun createMemoryFact(
     if (!eventAt.isNullOrBlank()) payloadObj.put("event_at", eventAt.trim())
     if (!place.isNullOrBlank()) payloadObj.put("place", place.trim())
     val request = Request.Builder()
-        .url("$SERVER_BASE_URL/v1/memory-facts")
+        .url("$serverBaseUrl/v1/memory-facts")
         .post(payloadObj.toString().toRequestBody(jsonMediaType))
         .build()
     executeJson("Create memory fact", request) { json ->
@@ -648,7 +649,7 @@ internal suspend fun updateMemoryFact(
         .toString()
         .toRequestBody(jsonMediaType)
     val request = Request.Builder()
-        .url("$SERVER_BASE_URL/v1/memory-facts/$factId")
+        .url("$serverBaseUrl/v1/memory-facts/$factId")
         .patch(payload)
         .build()
     executeJson("Update memory fact", request) { json ->
@@ -667,7 +668,7 @@ internal suspend fun setMemoryFactBookmarked(
         .toString()
         .toRequestBody(jsonMediaType)
     val request = Request.Builder()
-        .url("$SERVER_BASE_URL/v1/memory-facts/$factId")
+        .url("$serverBaseUrl/v1/memory-facts/$factId")
         .patch(payload)
         .build()
     executeJson("Bookmark memory fact", request) { json ->
@@ -678,7 +679,7 @@ internal suspend fun setMemoryFactBookmarked(
 
 internal suspend fun deleteMemoryFact(factId: String): Boolean {
     val request = Request.Builder()
-        .url("$SERVER_BASE_URL/v1/memory-facts/$factId")
+        .url("$serverBaseUrl/v1/memory-facts/$factId")
         .delete()
         .build()
     return executeJson("Delete memory fact", request)
@@ -708,7 +709,7 @@ private fun JSONObject.toRoutineItem(): RoutineItem {
 internal suspend fun fetchRoutines(): List<RoutineItem>? {
     var result: List<RoutineItem>? = null
     val request = Request.Builder()
-        .url("$SERVER_BASE_URL/v1/routines")
+        .url("$serverBaseUrl/v1/routines")
         .get()
         .build()
     executeJson("Fetch routines", request) { json ->
@@ -738,7 +739,7 @@ internal suspend fun createRoutine(
         .toString()
         .toRequestBody(jsonMediaType)
     val request = Request.Builder()
-        .url("$SERVER_BASE_URL/v1/routines")
+        .url("$serverBaseUrl/v1/routines")
         .post(payload)
         .build()
     executeJson("Create routine", request) { json ->
@@ -763,7 +764,7 @@ internal suspend fun updateRoutine(
     if (enabled != null) payloadObj.put("enabled", enabled)
     if (completedToday != null) payloadObj.put("completed_today", completedToday)
     val request = Request.Builder()
-        .url("$SERVER_BASE_URL/v1/routines/$routineId")
+        .url("$serverBaseUrl/v1/routines/$routineId")
         .patch(payloadObj.toString().toRequestBody(jsonMediaType))
         .build()
     executeJson("Update routine", request) { json ->
@@ -774,7 +775,7 @@ internal suspend fun updateRoutine(
 
 internal suspend fun deleteRoutine(routineId: String): Boolean {
     val request = Request.Builder()
-        .url("$SERVER_BASE_URL/v1/routines/$routineId")
+        .url("$serverBaseUrl/v1/routines/$routineId")
         .delete()
         .build()
     return executeJson("Delete routine", request)
@@ -812,7 +813,7 @@ internal fun resolveLocalTimeOfDay(
 
 internal suspend fun fetchWindowWeather(context: Context): WindowEnvironment? {
     val location = resolveCoarseLocation(context)
-    val urlBuilder = "$SERVER_BASE_URL/v1/weather".toHttpUrl().newBuilder()
+    val urlBuilder = "$serverBaseUrl/v1/weather".toHttpUrl().newBuilder()
     if (location != null) {
         urlBuilder.addQueryParameter("lat", location.lat)
         urlBuilder.addQueryParameter("lon", location.lon)
@@ -868,7 +869,7 @@ internal data class CalendarDayDetail(
 
 internal suspend fun fetchCalendarMonthSummary(month: String): List<CalendarDaySummary>? {
     var result: List<CalendarDaySummary>? = null
-    val url = "$SERVER_BASE_URL/v1/calendar".toHttpUrl().newBuilder()
+    val url = "$serverBaseUrl/v1/calendar".toHttpUrl().newBuilder()
         .addQueryParameter("month", month)
         .build()
     val request = Request.Builder().url(url).get().build()
@@ -909,7 +910,7 @@ internal suspend fun fetchCalendarMonthSummary(month: String): List<CalendarDayS
 
 internal suspend fun fetchCalendarDayDetail(date: String): CalendarDayDetail? {
     var result: CalendarDayDetail? = null
-    val url = "$SERVER_BASE_URL/v1/calendar/day".toHttpUrl().newBuilder()
+    val url = "$serverBaseUrl/v1/calendar/day".toHttpUrl().newBuilder()
         .addQueryParameter("date", date)
         .build()
     val request = Request.Builder().url(url).get().build()
