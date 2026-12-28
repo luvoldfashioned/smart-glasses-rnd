@@ -58,19 +58,22 @@ app = FastAPI(title="Smart Glasses Companion API")
 
 @app.middleware("http")
 async def require_family_access(request: Request, call_next):
-    mode = os.getenv("SSUDAM_AUTH_MODE", "local")
-    if os.getenv("K_SERVICE") and mode != "supabase":
-        return JSONResponse({"detail": "Cloud authentication unavailable."}, status_code=503)
-    if mode == "local" or request.url.path == "/health":
+    mode = os.getenv("SSUDAM_AUTH_MODE")
+    # Only explicit local development may skip authentication. Never infer it from request headers.
+    if mode == "local" and not any(os.getenv(name) for name in (
+        "K_SERVICE", "SSUDAM_REQUIRE_AUTH", "SSUDAM_SUPABASE_URL", "SSUDAM_SUPABASE_PUBLISHABLE_KEY",
+    )):
         return await call_next(request)
-    if not request.url.path.startswith("/v1/"):
-        return JSONResponse({"detail": "Not found."}, status_code=404)
 
     database_url = os.getenv("SSUDAM_DATABASE_URL")
     auth_url = os.getenv("SSUDAM_SUPABASE_URL", "").rstrip("/")
     publishable_key = os.getenv("SSUDAM_SUPABASE_PUBLISHABLE_KEY")
     if mode != "supabase" or not database_url or not auth_url.startswith("https://") or not publishable_key:
         return JSONResponse({"detail": "Family authentication unavailable."}, status_code=503)
+    if request.url.path == "/health":
+        return await call_next(request)
+    if not request.url.path.startswith("/v1/"):
+        return JSONResponse({"detail": "Not found."}, status_code=404)
 
     scheme, _, token = request.headers.get("Authorization", "").partition(" ")
     if scheme.lower() != "bearer" or not token or any(ch.isspace() for ch in token):

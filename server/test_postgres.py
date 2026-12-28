@@ -10,7 +10,7 @@ import main
 import storage
 
 
-def test_postgres_storage_integration(monkeypatch):
+def test_postgres_storage_integration(monkeypatch, local_auth):
     url = os.getenv("SSUDAM_TEST_POSTGRES_URL")
     if not url:
         pytest.skip("Set SSUDAM_TEST_POSTGRES_URL to a disposable PostgreSQL database.")

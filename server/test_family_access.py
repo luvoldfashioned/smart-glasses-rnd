@@ -111,8 +111,56 @@ def test_verify_user_uses_supabase_user_endpoint(monkeypatch):
 
 def test_cloud_run_rejects_local_auth_mode(monkeypatch):
     monkeypatch.setenv("K_SERVICE", "ssudam-demo")
-    monkeypatch.delenv("SSUDAM_AUTH_MODE", raising=False)
+    monkeypatch.setenv("SSUDAM_AUTH_MODE", "local")
     with TestClient(main.app) as client:
         assert client.get("/health").status_code == 503
         assert client.get("/v1/sessions").status_code == 503
         assert client.get("/logs").status_code == 503
+
+
+def test_require_auth_rejects_local_auth_mode_without_cloud_run(monkeypatch):
+    monkeypatch.delenv("K_SERVICE", raising=False)
+    monkeypatch.setenv("SSUDAM_REQUIRE_AUTH", "1")
+    monkeypatch.setenv("SSUDAM_AUTH_MODE", "local")
+    with TestClient(main.app) as client:
+        assert client.get("/health").status_code == 503
+        assert client.get("/v1/sessions").status_code == 503
+        assert client.get("/logs").status_code == 503
+
+
+@pytest.mark.parametrize("mode", [None, "", "invalid"])
+def test_missing_or_invalid_mode_is_closed_even_without_proxy(monkeypatch, mode):
+    monkeypatch.delenv("K_SERVICE", raising=False)
+    monkeypatch.delenv("SSUDAM_REQUIRE_AUTH", raising=False)
+    monkeypatch.delenv("SSUDAM_AUTH_MODE", raising=False)
+    monkeypatch.delenv("SSUDAM_SUPABASE_URL", raising=False)
+    monkeypatch.delenv("SSUDAM_SUPABASE_PUBLISHABLE_KEY", raising=False)
+    if mode is not None:
+        monkeypatch.setenv("SSUDAM_AUTH_MODE", mode)
+    with TestClient(main.app) as client:
+        assert client.get("/health").status_code == 503
+        assert client.get("/v1/sessions").status_code == 503
+        assert client.get("/v1/sessions", headers={"X-Forwarded-Proto": "https"}).status_code == 503
+        assert client.get("/logs", headers={"X-Forwarded-For": "203.0.113.10"}).status_code == 503
+    with pytest.raises(RuntimeError, match="family scope"):
+        storage._connect()
+
+
+def test_local_mode_rejects_supabase_settings(monkeypatch, local_auth):
+    monkeypatch.setenv("SSUDAM_SUPABASE_URL", "https://auth.example.com")
+    with TestClient(main.app) as client:
+        assert client.get("/v1/sessions").status_code == 503
+        assert client.get("/health").status_code == 503
+
+
+@pytest.mark.parametrize("missing", ["SSUDAM_DATABASE_URL", "SSUDAM_SUPABASE_URL",
+                                     "SSUDAM_SUPABASE_PUBLISHABLE_KEY"])
+def test_incomplete_supabase_configuration_is_unhealthy(monkeypatch, missing):
+    monkeypatch.setenv("SSUDAM_AUTH_MODE", "supabase")
+    monkeypatch.setenv("SSUDAM_DATABASE_URL", "postgresql://test.invalid/test")
+    monkeypatch.setenv("SSUDAM_SUPABASE_URL", "https://auth.example.com")
+    monkeypatch.setenv("SSUDAM_SUPABASE_PUBLISHABLE_KEY", "test-key")
+    monkeypatch.delenv(missing)
+    with TestClient(main.app) as client:
+        assert client.get("/health").status_code == 503
+        assert client.get("/v1/sessions").status_code == 503

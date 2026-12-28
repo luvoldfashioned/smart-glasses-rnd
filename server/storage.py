@@ -148,7 +148,7 @@ def _connect(db_path: Path | None = None) -> sqlite3.Connection | PostgresConnec
         if not database_url or db_path is not None:
             raise RuntimeError("Family storage requires the configured PostgreSQL database.")
         return PostgresConnection(database_url, family_id)
-    if os.getenv("SSUDAM_AUTH_MODE", "local") != "local" and db_path is None:
+    if os.getenv("SSUDAM_AUTH_MODE") != "local" and db_path is None:
         raise RuntimeError("Authenticated storage requires a family scope.")
     if db_path is None and database_url:
         return PostgresConnection(database_url)

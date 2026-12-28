@@ -14,6 +14,8 @@ import main
 import prompts
 import storage
 
+pytestmark = pytest.mark.usefixtures("local_auth")
+
 
 def test_list_tomorrow_routines_selects_active_next_weekday(tmp_path):
     db = tmp_path / "test.db"
