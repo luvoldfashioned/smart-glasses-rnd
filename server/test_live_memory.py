@@ -9,7 +9,7 @@ import main
 
 
 @pytest.mark.skipif(os.getenv("SSUDAM_TEST_LIVE") != "1", reason="Calls Gemini Live")
-def test_live_recalls_childhood_story(tmp_path, monkeypatch):
+def test_live_recalls_childhood_story(tmp_path, monkeypatch, local_auth):
     monkeypatch.setenv("SSUDAM_DB_PATH", str(tmp_path / "test.db"))
     with TestClient(main.app) as api:
         session_id = api.post("/v1/sessions").json()["session_id"]

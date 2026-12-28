@@ -29,12 +29,15 @@ cd mobile/android
 ```powershell
 cd server
 if (!(Test-Path .env)) { Copy-Item .env.example .env }
+$env:SSUDAM_AUTH_MODE = "local"  # 로컬 개발 전용 PowerShell에서만 사용
 ..\.venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8000
 ```
 
 개발 검증 DB는 서버 실행 전 `SSUDAM_DB_PATH` 환경변수에 별도 SQLite 경로를 지정할 수 있습니다. 미지정 시 `server/ssudam.db`를 사용합니다.
 
-PostgreSQL 개발 시험 시 `SSUDAM_DATABASE_URL`에 PostgreSQL 연결 문자열을 지정합니다. 함수에 명시적인 SQLite 경로를 전달하면 해당 파일을 사용합니다. PostgreSQL 스키마는 첫 저장 호출 시 생성됩니다. 기존 SQLite 데이터 복사는 별도 작업입니다. 기본 모드(`SSUDAM_AUTH_MODE=local`)는 인증 없이 동작하므로 로컬 개발에만 사용합니다.
+PostgreSQL 개발 시험 시 `SSUDAM_DATABASE_URL`에 PostgreSQL 연결 문자열을 지정합니다. 함수에 명시적인 SQLite 경로를 전달하면 해당 파일을 사용합니다. PostgreSQL 스키마는 첫 저장 호출 시 생성됩니다. 기존 SQLite 데이터 복사는 별도 작업입니다.
+
+인증 모드가 없거나 잘못되면 `/health`를 포함한 요청에 503을 반환합니다. 인증 없는 `local`은 외부에 노출하지 마세요. Cloud Run이나 Supabase 인증 설정이 있거나 `SSUDAM_REQUIRE_AUTH`가 비어 있지 않으면 로컬 모드를 차단합니다. 배포 시 `SSUDAM_REQUIRE_AUTH=1`을 유지합니다.
 
 PostgreSQL 통합 시험은 폐기 가능한 별도 DB의 연결 문자열을 `SSUDAM_TEST_POSTGRES_URL`에 설정하고 `pytest server/test_postgres.py server/test_family_access.py`로 실행합니다.
 
