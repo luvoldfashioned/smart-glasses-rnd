@@ -116,3 +116,28 @@ def test_cloud_run_rejects_local_auth_mode(monkeypatch):
         assert client.get("/health").status_code == 503
         assert client.get("/v1/sessions").status_code == 503
         assert client.get("/logs").status_code == 503
+
+
+def test_require_auth_rejects_local_auth_mode_without_cloud_run(monkeypatch):
+    monkeypatch.delenv("K_SERVICE", raising=False)
+    monkeypatch.setenv("SSUDAM_REQUIRE_AUTH", "1")
+    monkeypatch.setenv("SSUDAM_AUTH_MODE", "local")
+    with TestClient(main.app) as client:
+        assert client.get("/health").status_code == 503
+        assert client.get("/v1/sessions").status_code == 503
+        assert client.get("/logs").status_code == 503
+
+
+def test_proxied_or_auth_configured_server_rejects_missing_auth_mode(monkeypatch):
+    monkeypatch.delenv("K_SERVICE", raising=False)
+    monkeypatch.delenv("SSUDAM_REQUIRE_AUTH", raising=False)
+    monkeypatch.delenv("SSUDAM_AUTH_MODE", raising=False)
+    monkeypatch.delenv("SSUDAM_SUPABASE_URL", raising=False)
+    monkeypatch.delenv("SSUDAM_SUPABASE_PUBLISHABLE_KEY", raising=False)
+    with TestClient(main.app) as client:
+        assert client.get("/v1/sessions", headers={"X-Forwarded-Proto": "https"}).status_code == 503
+        assert client.get("/logs", headers={"X-Forwarded-For": "203.0.113.10"}).status_code == 503
+    monkeypatch.setenv("SSUDAM_SUPABASE_URL", "https://auth.example.com")
+    with TestClient(main.app) as client:
+        assert client.get("/v1/sessions").status_code == 503
+        assert client.get("/health").status_code == 503
