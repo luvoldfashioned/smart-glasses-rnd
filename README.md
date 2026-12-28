@@ -61,9 +61,29 @@ Supabase의 IPv4 세션 풀러 URI에 인증서 검증을 적용해 PostgreSQL�
 
 ### Android 로그인 실기 시험
 
-Android 빌드 환경에 `SSUDAM_SUPABASE_URL`, `SSUDAM_SUPABASE_PUBLISHABLE_KEY`, `SSUDAM_ANDROID_SERVER_URL`을 지정한 뒤 `:app:assembleDebug`를 실행합니다. 인증이 설정된 디버그 빌드는 **쓰담 로그인 시험**이라는 별도 앱으로 설치됩니다. 예시로 서버를 PC의 8018 포트에 띄울 때 앱 URL을 `http://localhost:8018`로 지정하고 USB 연결 후 `adb reverse tcp:8018 tcp:8018`을 실행합니다. Android에는 공개 키만 넣습니다.
+Android 빌드 환경에 `SSUDAM_SUPABASE_URL`, `SSUDAM_SUPABASE_PUBLISHABLE_KEY`, `SSUDAM_ANDROID_SERVER_URL`을 지정한 뒤 `:app:assembleDebug`를 실행합니다. 인증이 설정된 디버그 빌드는 앱 표시 이름을 **쓰담**으로 유지하되 `.authcheck` 패키지 접미사로 기존 로컬 디버그 앱과 분리 설치됩니다. 예시로 서버를 PC의 8018 포트에 띄울 때 앱 URL을 `http://localhost:8018`로 지정하고 USB 연결 후 `adb reverse tcp:8018 tcp:8018`을 실행합니다. Android에는 공개 키만 넣습니다.
 
 서버에 가족 연결을 등록한 시험 계정으로 로그인해 보호자 메모의 등록 및 조회를 확인합니다. 보호자 관리에서 로그아웃한 뒤 같은 가족의 다른 계정으로 로그인해 메모가 보이는지 확인하고, 다른 가족 계정에서는 보이지 않는지 확인합니다. 앱은 로그인 세션을 메모리에 보관하고 프로세스를 다시 시작하면 로그인 화면을 표시합니다.
+
+### Android 릴리스 서명 빌드 (Play AAB / 보안 점검 APK)
+
+릴리스 빌드(`:app:bundleRelease`, `:app:assembleRelease`)는 `com.example.*` 패키지명, 평문 HTTP 서버 주소, 인증 설정 누락, 서명키 누락을 빌드 시점에 차단합니다. 서명키(`.jks`)와 비밀번호는 저장소에 커밋하지 않고 환경변수로 주입합니다.
+
+```powershell
+$env:SSUDAM_ANDROID_APP_ID = "your.company.package.ssudam"
+$env:SSUDAM_ANDROID_VERSION_CODE = "1"
+$env:SSUDAM_ANDROID_VERSION_NAME = "0.1.0"
+$env:SSUDAM_ANDROID_SERVER_URL = "https://your-backend.example.com"
+$env:SSUDAM_SUPABASE_URL = "https://your-auth.example.com"
+$env:SSUDAM_SUPABASE_PUBLISHABLE_KEY = "sb_publishable_..."
+$env:SSUDAM_RELEASE_STORE_FILE = "C:\path\to\upload-keystore.jks"
+$env:SSUDAM_RELEASE_STORE_PASSWORD = "..."
+$env:SSUDAM_RELEASE_KEY_ALIAS = "upload"
+$env:SSUDAM_RELEASE_KEY_PASSWORD = "..."
+
+cd mobile/android
+.\gradlew.bat :app:bundleRelease :app:assembleRelease
+```
 
 ### Gemini Live 연결 테스트
 

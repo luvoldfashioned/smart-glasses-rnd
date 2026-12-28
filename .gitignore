@@ -1,7 +1,9 @@
-# env
+# env & signing keys
 .env
 *.env
 !.env.example
+*.jks
+*.keystore
 
 # python
 .venv/
