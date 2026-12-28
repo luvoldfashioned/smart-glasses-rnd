@@ -1219,3 +1219,43 @@ private fun DrawScope.drawFullPottedSprout(
         }
     }
 }
+
+@Composable
+internal fun SsudamSproutPortrait(
+    modifier: Modifier = Modifier,
+) {
+    val infinite = rememberInfiniteTransition(label = "loginSprout")
+    val swayDegrees by infinite.animateFloat(
+        initialValue = -2.2f,
+        targetValue = 2.2f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 3000, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "loginSproutSway",
+    )
+    var isBlinking by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(3600L)
+            isBlinking = true
+            delay(130L)
+            isBlinking = false
+        }
+    }
+    Canvas(modifier = modifier) {
+        val u = minOf(size.width / 0.56f, size.height / 0.80f)
+        val tableTopY = size.height * 0.86f - u * POT_BOTTOM_OFFSET_FACTOR
+        drawFullPottedSprout(
+            u = u,
+            tableTopY = tableTopY,
+            mood = SproutMood.IDLE,
+            swayDegrees = swayDegrees,
+            totalScale = 1f,
+            isBlinking = isBlinking,
+            flowerScale = 0f,
+            listenPulse = 0f,
+            speakMouthPhase = 0f,
+        )
+    }
+}
